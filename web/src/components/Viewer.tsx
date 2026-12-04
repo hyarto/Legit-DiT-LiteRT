@@ -112,7 +112,7 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
     if (e.pointerType === "mouse") return; // desktop uses buttons / keys
     if (start.current) return;             // a second finger must not hijack the gesture
     start.current = { x: e.clientX, y: e.clientY, id: e.pointerId, axis: null };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* synthetic / already-ended pointer */ }
   };
   const onMove = (e: React.PointerEvent) => {
     const s = start.current;

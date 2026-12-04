@@ -189,7 +189,7 @@ export async function loadWeights(
       await cache.delete(key);
     }
   }
-  if (isOffline()) throw new Error(`${name} is not saved on this device and you are offline. Open Settings → Offline while connected to save the models.`);
+  if (isOffline()) throw new Error(`${name} is not saved on this device and you are offline. Open ⚙ Settings → App & offline while connected to save the models.`);
 
   let lastErr: unknown = null;
   for await (const c of candidates(name, meta.sha256)) {
