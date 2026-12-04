@@ -34,6 +34,78 @@ async function openCache(): Promise<Cache | null> {
   }
 }
 
+
+// ------------------------------------------------------------------ download helpers
+const CHUNK = 32 * 1024 * 1024;
+const PARALLEL = 4;
+
+/**
+ * Parallel `Range` download in 32 MB pieces.  Each piece is a short request, so edge-function time limits
+ * and flaky connections only cost one piece (retried), not the whole 240 MB file.
+ * Returns null when the server does not honour Range (caller falls back to a single stream).
+ */
+async function downloadRanged(url: string, name: string, total: number, onProgress?: Progress): Promise<Uint8Array | null> {
+  const buf = new Uint8Array(total);
+  const pieces: [number, number][] = [];
+  for (let s = 0; s < total; s += CHUNK) pieces.push([s, Math.min(s + CHUNK, total) - 1]);
+  let loaded = 0, next = 0, unsupported = false;
+  const report = () => onProgress?.({ name, loaded, total, phase: "download" });
+
+  const fetchPiece = async ([a, b]: [number, number]) => {
+    for (let attempt = 0; ; attempt++) {
+      let got = 0;
+      try {
+        const res = await fetch(url, { headers: { Range: `bytes=${a}-${b}` } });
+        if (res.status === 200) { unsupported = true; res.body?.cancel().catch(() => {}); return; }
+        if (res.status !== 206 || !res.body) throw new Error(`HTTP ${res.status}`);
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (a + got + value.byteLength > b + 1) throw new Error("range overflow");
+          buf.set(value, a + got); got += value.byteLength; loaded += value.byteLength; report();
+        }
+        if (got !== b - a + 1) throw new Error(`short piece ${got}/${b - a + 1}`);
+        return;
+      } catch (e) {
+        loaded -= got;
+        if (attempt >= 3) throw new Error(`Failed to download ${name} (bytes ${a}-${b}): ${e instanceof Error ? e.message : e}`);
+        await new Promise((r) => setTimeout(r, 600 * 2 ** attempt));
+      }
+    }
+  };
+  const worker = async () => {
+    while (!unsupported) {
+      const i = next++;
+      if (i >= pieces.length) return;
+      await fetchPiece(pieces[i]);
+    }
+  };
+  // the first piece alone decides whether Range works at all
+  await fetchPiece(pieces[0]); next = 1;
+  if (unsupported) return null;
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, pieces.length - 1) }, worker));
+  return unsupported ? null : buf;
+}
+
+async function downloadStream(url: string, name: string, total: number, onProgress?: Progress): Promise<Uint8Array> {
+  const res = await fetch(url);
+  if (!res.ok || !res.body) throw new Error(`Failed to download ${name}: HTTP ${res.status}`);
+  const buf = new Uint8Array(total);
+  const reader = res.body.getReader();
+  let off = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (off + value.byteLength > buf.byteLength) throw new Error(`${name}: larger than manifest says`);
+    buf.set(value, off);
+    off += value.byteLength;
+    onProgress?.({ name, loaded: off, total, phase: "download" });
+  }
+  if (off !== total) throw new Error(`${name}: truncated download (${off}/${total} bytes)`);
+  return buf;
+}
+
 /**
  * Download a release asset (with progress), verify its sha256 against the manifest and keep it in
  * Cache Storage keyed by the hash, so replaced weights are picked up automatically and unchanged
@@ -60,20 +132,9 @@ export async function loadWeights(
     }
   }
 
-  const res = await fetch(assetUrl(name, meta.sha256));
-  if (!res.ok || !res.body) throw new Error(`Failed to download ${name}: HTTP ${res.status}`);
-  const buf = new Uint8Array(meta.bytes);
-  const reader = res.body.getReader();
-  let off = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (off + value.byteLength > buf.byteLength) throw new Error(`${name}: larger than manifest says`);
-    buf.set(value, off);
-    off += value.byteLength;
-    onProgress?.({ name, loaded: off, total: meta.bytes, phase: "download" });
-  }
-  if (off !== meta.bytes) throw new Error(`${name}: truncated download (${off}/${meta.bytes} bytes)`);
+  const url = assetUrl(name, meta.sha256);
+  const buf = (await downloadRanged(url, name, meta.bytes, onProgress)) ?? (await downloadStream(url, name, meta.bytes, onProgress));
+  const off = buf.byteLength;
 
   onProgress?.({ name, loaded: off, total: meta.bytes, phase: "verify" });
   const got = await sha256Hex(buf);
@@ -83,7 +144,7 @@ export async function loadWeights(
     try {
       await cache.put(
         key,
-        new Response(buf, { headers: { "content-type": "application/octet-stream" } }),
+        new Response(buf as unknown as BodyInit, { headers: { "content-type": "application/octet-stream" } }),
       );
       await dropStale(cache, name, meta.sha256);
     } catch {
