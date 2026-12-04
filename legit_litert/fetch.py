@@ -69,20 +69,33 @@ def fetch(dest: Path, what=("original", "mask-refine", "vae")) -> Path:
 
 
 TAEF2_URL = "https://huggingface.co/madebyollin/taef2/resolve/main/taef2.safetensors"
+# TAEF2 decoder fine-tuned on Legit-DiT's own data (encoder weights are identical to the original taef2)
+TAEF2_DISTILL_URL = f"{BASE}/taef2-distill.safetensors"
 TAESD_PY_URL = "https://raw.githubusercontent.com/madebyollin/taesd/refs/heads/main/taesd.py"
+# variant -> (file name inside <dest>/taef2, url).  ``distill`` is what the web demo ships.
+TAEF2_FILES = {
+    "distill": ("taef2-distill.safetensors", TAEF2_DISTILL_URL),
+    "base": ("taef2.safetensors", TAEF2_URL),
+}
 
 
-def fetch_taef2(dest: Path, reference_code: bool = True) -> Path:
-    """Download ``taef2.safetensors`` (MIT) into ``dest`` (+ the original ``taesd.py``, only for parity checks)."""
+def fetch_taef2(dest: Path, reference_code: bool = True, variants=("distill",)) -> Path:
+    """Download TAEF2 weights into ``dest``: ``distill`` = our fine-tuned decoder (heyanzhuo/Legit-DiT),
+    ``base`` = the original madebyollin/taef2 (MIT).  Also ``taesd.py`` (only used for parity checks)."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    for url, name in [(TAEF2_URL, "taef2.safetensors")] + ([(TAESD_PY_URL, "taesd.py")] if reference_code else []):
+    todo = [TAEF2_FILES[v][::-1] for v in variants] + ([(TAESD_PY_URL, "taesd.py")] if reference_code else [])
+    for url, name in todo:
         out = dest / name
         if out.exists() and out.stat().st_size > 0:
             continue
         print(f"downloading {url} ...", flush=True)
         tmp = out.with_suffix(out.suffix + ".part")
-        with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
+        req = urllib.request.Request(url)
+        token = os.environ.get("HF_TOKEN") if "huggingface.co/heyanzhuo" in url else None
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(req) as r, open(tmp, "wb") as f:
             while chunk := r.read(1 << 20):
                 f.write(chunk)
         tmp.rename(out)
@@ -94,10 +107,12 @@ def main(argv=None):
     p.add_argument("--dest", type=Path, default=Path("Legit-DiT"))
     p.add_argument("--what", nargs="+", default=["original", "mask-refine", "vae"],
                    choices=sorted(WEIGHTS))
-    p.add_argument("--taef2", action="store_true", help="only fetch madebyollin/taef2 into <dest>/taef2")
+    p.add_argument("--taef2", action="store_true", help="only fetch TAEF2 weights into <dest>/taef2")
+    p.add_argument("--taef2-variants", nargs="+", default=["distill", "base"], choices=sorted(TAEF2_FILES),
+                   help="distill = fine-tuned decoder from heyanzhuo/Legit-DiT, base = madebyollin/taef2")
     a = p.parse_args(argv)
     if a.taef2:
-        print(fetch_taef2(a.dest / "taef2"))
+        print(fetch_taef2(a.dest / "taef2", variants=tuple(a.taef2_variants)))
         return 0
     print(fetch(a.dest, a.what))
 

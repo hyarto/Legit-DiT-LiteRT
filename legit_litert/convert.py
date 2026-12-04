@@ -68,11 +68,14 @@ def convert_vae(vae_dir, out_dir, latent_hw=(36, 24), parts=("decoder", "encoder
 
 
 # ---------------------------------------------------------------- TAEF2 (tiny VAE)
-def convert_taef2(taef2_path, out_dir, latent_hw=(36, 24), parts=("decoder", "encoder"), lightweight=False):
-    """madebyollin/taef2 -> ``legit-taef2-{decoder,encoder}.tflite`` (same latent API as the FLUX.2 VAE)."""
+def convert_taef2(taef2_path, out_dir, latent_hw=(36, 24), parts=("decoder", "encoder"), lightweight=False,
+                  variant="distill"):
+    """TAEF2 -> ``legit-taef2-{decoder,encoder}.tflite`` (same latent API as the FLUX.2 VAE).
+
+    ``variant``: ``distill`` (decoder fine-tuned on Legit-DiT data, default) or ``base`` (madebyollin/taef2)."""
     from .taef2 import TAEF2DecoderStep, TAEF2EncoderStep, load_taef2
 
-    m = load_taef2(taef2_path)
+    m = load_taef2(taef2_path, variant=variant)
     h, w = latent_hw
     out_dir, outs = Path(out_dir), {}
     if "decoder" in parts:

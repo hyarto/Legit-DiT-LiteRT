@@ -31,6 +31,9 @@ def main(argv=None):
     p.add_argument("--dit-only", action="store_true", help="skip the FLUX.2 VAE checks (e.g. when only a new DiT variant was converted)")
     p.add_argument("--fp16-sim", action="store_true", help="also run the PyTorch modules in fp16 (GPU proxy)")
     p.add_argument("--taef2", action="store_true", help="verify only TAEF2 (needs <source>/taef2 from `fetch --taef2`)")
+    p.add_argument("--taef2-variant", choices=["distill", "base"], default="distill", help="which TAEF2 weights the tflite files were built from")
+    p.add_argument("--base-decoder", type=Path, help="original-taef2 decoder tflite: adds a distill-vs-base comparison (needs --vae-ref-dir and --latents)")
+    p.add_argument("--latents", type=Path, help=".npy with real normalised DiT latents, shape (N,H,W,32)")
     p.add_argument("--vae-ref-dir", type=Path, help="dir with the FLUX.2 VAE tflite files (real-latent quality check)")
     p.add_argument("--image", type=Path, help="RGB image (resized to 192x288) for the real-latent quality check")
     p.add_argument("--skip-tflite", action="store_true", help="only compare the PyTorch re-implementation")
@@ -46,12 +49,17 @@ def main(argv=None):
         if a.vae_ref_dir and a.image:
             kw = dict(vae_decoder=a.vae_ref_dir / "legit-vae-decoder.tflite", vae_encoder=a.vae_ref_dir / "legit-vae-encoder.tflite",
                       image=np.asarray(Image.open(a.image).convert("RGB").resize((192, 288), Image.LANCZOS), np.float32) / 127.5 - 1)
-        rep = verify_taef2(a.source / "taef2", d if d.exists() else None, e if e.exists() else None, **kw)
+        if a.base_decoder and a.vae_ref_dir and a.latents:
+            kw.update(vae_decoder=a.vae_ref_dir / "legit-vae-decoder.tflite", base_dec_tflite=a.base_decoder,
+                      latents=np.load(a.latents))
+        rep = verify_taef2(a.source / "taef2", d if d.exists() else None, e if e.exists() else None,
+                           variant=a.taef2_variant, **kw)
+        rep["taef2_variant"] = a.taef2_variant
         for f in (d, e):
             if f.exists():
                 rep[f"audit-{f.stem}"] = audit(str(f))
         for k, x in rep.items():
-            if not k.startswith("audit"):
+            if not k.startswith("audit") and isinstance(x, dict):
                 print(" ", k, {m: (round(v, 6) if isinstance(v, float) else v) for m, v in x.items()})
         (a.out / "verify_report_taef2.json").write_text(json.dumps(rep, indent=1, default=str))
         print("report ->", a.out / "verify_report_taef2.json")

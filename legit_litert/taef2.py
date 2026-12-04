@@ -133,12 +133,21 @@ class TAEF2G(nn.Module):
         return self
 
 
-def load_taef2(path, fold=True) -> TAEF2G:
-    """``path`` = ``taef2.safetensors`` (or a directory containing it)."""
+TAEF2_WEIGHT_FILES = {"distill": "taef2-distill.safetensors", "base": "taef2.safetensors"}
+
+
+def resolve_taef2(path, variant="distill") -> Path:
+    """``path`` = a ``.safetensors`` file, or a directory containing ``TAEF2_WEIGHT_FILES[variant]``."""
     path = Path(path)
-    if path.is_dir():
-        path = path / "taef2.safetensors"
-    m = TAEF2G().load(load_file(str(path)))
+    return path / TAEF2_WEIGHT_FILES[variant] if path.is_dir() else path
+
+
+def load_taef2(path, fold=True, variant="distill") -> TAEF2G:
+    """``path`` = a taef2 ``.safetensors`` file, or a directory holding ``taef2-distill.safetensors`` (``variant="distill"``,
+    our decoder fine-tuned on Legit-DiT data) / ``taef2.safetensors`` (``variant="base"``, the original madebyollin/taef2).
+
+    Both have the same architecture and key names, so the same GPU-friendly graph / folding applies."""
+    m = TAEF2G().load(load_file(str(resolve_taef2(path, variant))))
     if fold:
         m.fold_()
     return m.eval().requires_grad_(False)

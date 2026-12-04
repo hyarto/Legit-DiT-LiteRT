@@ -57,6 +57,9 @@ def main(argv=None):
     p.add_argument("--variants", nargs="+", default=DEFAULT_VARIANTS, choices=list(VARIANTS))
     p.add_argument("--parts", nargs="+", default=["dit", "vae-decoder", "vae-encoder", "taef2-decoder", "taef2-encoder"],
                    choices=["dit", "vae-decoder", "vae-encoder", "taef2-decoder", "taef2-encoder"])
+    p.add_argument("--taef2-variant", choices=["distill", "base"], default="distill",
+                   help="TAEF2 weights: distill = decoder fine-tuned on Legit-DiT data (heyanzhuo/Legit-DiT, default), "
+                        "base = original madebyollin/taef2")
     p.add_argument("--merge-manifest", action="store_true",
                    help="update an existing <out>/manifest.json instead of starting a new one "
                         "(e.g. `--parts taef2-decoder taef2-encoder --merge-manifest`)")
@@ -126,18 +129,29 @@ def main(argv=None):
             }
 
     if any(x.startswith("taef2") for x in a.parts) and not a.tiny:
+        from legit_litert.taef2 import resolve_taef2
         want = tuple(x.split("-")[1] for x in a.parts if x.startswith("taef2"))
-        taef2_dir = fetch.fetch_taef2(a.source / "taef2", reference_code=False) if not a.no_download else a.source / "taef2"
+        taef2_dir = (fetch.fetch_taef2(a.source / "taef2", reference_code=False, variants=(a.taef2_variant,))
+                     if not a.no_download else a.source / "taef2")
+        weights = resolve_taef2(taef2_dir, a.taef2_variant)
         spec_hw = manifest.get("dit", {}).get("latent_nhwc", [1, 36, 24, 32])[1:3]
-        print("[taef2]", taef2_dir, flush=True)
-        for part, f in convert_taef2(taef2_dir, a.out, tuple(spec_hw), want, a.lightweight).items():
-            manifest["files"][f.name] = {"kind": f"taef2-{part}", "bytes": f.stat().st_size, "sha256": sha256(f)}
-        manifest["taef2"] = {
-            "source": "https://huggingface.co/madebyollin/taef2 (MIT)",
+        print(f"[taef2:{a.taef2_variant}]", weights, flush=True)
+        for part, f in convert_taef2(taef2_dir, a.out, tuple(spec_hw), want, a.lightweight, a.taef2_variant).items():
+            manifest["files"][f.name] = {"kind": f"taef2-{part}", "bytes": f.stat().st_size, "sha256": sha256(f),
+                                         "taef2_variant": a.taef2_variant}
+        info = manifest.setdefault("taef2", {})
+        # a partial re-conversion (e.g. decoder only) must not claim the other half came from the same weights
+        info.setdefault("weights", {})
+        for part in want:
+            info["weights"][part] = {"variant": a.taef2_variant, "file": weights.name, "sha256": sha256(weights)}
+        info.update({
+            "source": ("heyanzhuo/Legit-DiT taef2-distill.safetensors (TAEF2 decoder fine-tuned on Legit-DiT data; "
+                       "encoder weights identical to madebyollin/taef2, MIT)" if a.taef2_variant == "distill"
+                       else "https://huggingface.co/madebyollin/taef2 (MIT)"),
             "decoder": {"input": "latent NHWC normalised (1,H,W,32) - same tensor the DiT outputs", "output": "RGB NHWC ~[-1,1] (not clamped)"},
             "encoder": {"input": "RGB NHWC in [-1,1]", "output": "normalised latent NHWC"},
             "note": "same latent API as the FLUX.2 VAE; no BatchNorm folding needed (taef2 is trained on the normalised latent)",
-        }
+        })
 
     if a.parts and any(x.startswith("vae") for x in a.parts):
         want = tuple(x.split("-")[1] for x in a.parts if x.startswith("vae"))

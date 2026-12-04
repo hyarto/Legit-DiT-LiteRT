@@ -150,11 +150,15 @@ def fp16_sim(checkpoint=None, vae_dir=None, latent_hw=(36, 24)):
 
 # ------------------------------------------------------------------- TAEF2
 def verify_taef2(taef2_dir, dec_tflite=None, enc_tflite=None, latent_hw=(36, 24), vae_decoder=None, vae_encoder=None,
-                 image=None):
+                 image=None, variant="distill", base_dec_tflite=None, latents=None):
     """TAEF2: tflite vs the original ``taesd.py`` implementation, fp16 simulation, and (optionally) quality
     against the FLUX.2 VAE tflite files on a *real* latent (``image`` -> FLUX.2 VAE encoder -> both decoders).
 
-    Needs ``taef2.safetensors`` and ``taesd.py`` in ``taef2_dir`` (``python -m legit_litert.fetch --taef2``).
+    Needs the weights of ``variant`` (``taef2-distill.safetensors`` / ``taef2.safetensors``) and ``taesd.py`` in
+    ``taef2_dir`` (``python -m legit_litert.fetch --taef2``).
+
+    ``base_dec_tflite`` (the *original* taef2 decoder) + ``latents`` (list of real normalised NHWC latents, e.g. DiT
+    outputs) add a ``distill_vs_base`` section: both decoders against the FLUX.2 VAE decoder on the same latents.
     """
     import copy
     import importlib.util
@@ -162,17 +166,17 @@ def verify_taef2(taef2_dir, dec_tflite=None, enc_tflite=None, latent_hw=(36, 24)
 
     from safetensors.torch import load_file
 
-    from .taef2 import TAEF2DecoderStep, TAEF2EncoderStep, TAEF2G, load_taef2
+    from .taef2 import TAEF2DecoderStep, TAEF2EncoderStep, TAEF2G, load_taef2, resolve_taef2
 
     d = Path(taef2_dir)
     spec = importlib.util.spec_from_file_location("taesd", d / "taesd.py")
     taesd = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(taesd)
     ref = taesd.TAESD(encoder_path=None, decoder_path=None, latent_channels=32, arch_variant="flux_2").eval()
-    conv = TAEF2G.to_taesd_keys(load_file(str(d / "taef2.safetensors")))
+    conv = TAEF2G.to_taesd_keys(load_file(str(resolve_taef2(d, variant))))
     for part in ("encoder", "decoder"):
         getattr(ref, part).load_state_dict({k[len(part) + 1:]: v for k, v in conv.items() if k.startswith(part + ".")})
-    mine = load_taef2(d)
+    mine = load_taef2(d, variant=variant)
     dec, enc = TAEF2DecoderStep(mine), TAEF2EncoderStep(mine)
     h, w = latent_hw
     g = torch.Generator().manual_seed(11)
@@ -207,4 +211,20 @@ def verify_taef2(taef2_dir, dec_tflite=None, enc_tflite=None, latent_hw=(36, 24)
 
         report["real_latent_psnr_db"] = {"flux_vae_vs_source": psnr(fl, x), "taef2_vs_source": psnr(ta, x),
                                          "taef2_vs_flux_vae": psnr(ta, fl)}
+    if dec_tflite and base_dec_tflite and vae_decoder and latents is not None:
+        # real DiT latents: FLUX.2 VAE decode is the reference, compare original vs distilled TAEF2 decoder
+        dv, dd, db = TFLiteModel(vae_decoder), TFLiteModel(dec_tflite), TFLiteModel(base_dec_tflite)
+
+        def psnr8(p, q):
+            p, q = (np.clip(p, -1, 1) + 1) * 127.5, (np.clip(q, -1, 1) + 1) * 127.5
+            return float(10 * np.log10(255 ** 2 / np.mean((p - q) ** 2)))
+
+        rows = []
+        for z in latents:
+            z = np.asarray(z, np.float32).reshape(1, h, w, 32)
+            fl = dv(latent=z)
+            rows.append({"base_vs_flux_vae": psnr8(db(latent=z), fl), "distill_vs_flux_vae": psnr8(dd(latent=z), fl)})
+        mean = {k: float(np.mean([r[k] for r in rows])) for k in rows[0]}
+        report["distill_vs_base"] = {"n_latents": len(rows), "mean_psnr_db": mean, "per_latent": rows,
+                                     "note": "PSNR (dB, 8-bit scale) of each TAEF2 decoder against the FLUX.2 VAE decoder, same DiT latent"}
     return report
