@@ -34,7 +34,12 @@ from legit_litert.dit import DiTSpec, read_checkpoint  # noqa: E402
 VARIANTS = {
     "original": ("cfg8.safetensors", "legit-dit-original-cfg8"),
     "maskrefine": ("mask-refine/cfg8.safetensors", "legit-dit-maskrefine-cfg8"),
+    # 4-step distilled student (used by the web demo's endless-feed mode for fast previews)
+    "original-cfg4": ("cfg4.safetensors", "legit-dit-original-cfg4"),
 }
+DEFAULT_VARIANTS = ["original", "maskrefine"]  # cfg4 is opt-in:  --variants original-cfg4
+# number of sampling steps each variant is meant to be run with (the web demo reads this from the manifest)
+VARIANT_STEPS = {"original": 8, "maskrefine": 8, "original-cfg4": 4}
 
 
 def sha256(path, block=1 << 20):
@@ -49,7 +54,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--source", type=Path, default=Path("Legit-DiT"), help="local copy of the HF repo")
     p.add_argument("--out", type=Path, default=Path("dist"))
-    p.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
+    p.add_argument("--variants", nargs="+", default=DEFAULT_VARIANTS, choices=list(VARIANTS))
     p.add_argument("--parts", nargs="+", default=["dit", "vae-decoder", "vae-encoder", "taef2-decoder", "taef2-encoder"],
                    choices=["dit", "vae-decoder", "vae-encoder", "taef2-decoder", "taef2-encoder"])
     p.add_argument("--merge-manifest", action="store_true",
@@ -77,6 +82,10 @@ def main(argv=None):
         if not a.no_download:
             fetch.fetch(a.source)
         ckpt = {k: a.source / v[0] for k, v in VARIANTS.items()}
+        if not a.no_download:
+            for v in a.variants:
+                if v == "original-cfg4":
+                    fetch.download("cfg4.safetensors", a.source)
         vae_dir = a.source / "vae"
         schema_path = a.source / "cache" / "attributes.json"
 
@@ -98,7 +107,8 @@ def main(argv=None):
                 files.append(to_fp16_weights(out, a.out / f"{name}.fp16.tflite"))
             for f in files:
                 manifest["files"][f.name] = {"kind": "dit", "variant": v, "bytes": f.stat().st_size,
-                                             "sha256": sha256(f), "checkpoint_step": md.get("checkpoint_step")}
+                                             "sha256": sha256(f), "checkpoint_step": md.get("checkpoint_step"),
+                                             "steps": VARIANT_STEPS[v]}
             manifest["dit"] = {
                 "latent_nhwc": [1, *spec.latent_hw, spec.in_channels],
                 "pose_mask_nhwc": [1, *spec.mask_hw, 1],

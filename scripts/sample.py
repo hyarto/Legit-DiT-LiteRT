@@ -35,16 +35,20 @@ from legit_litert.runtime import TFLiteModel  # noqa: E402
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dist", type=Path, default=Path("dist"))
-    p.add_argument("--variant", choices=["original", "maskrefine"], default="original")
+    p.add_argument("--variant", choices=["original", "maskrefine", "original-cfg4"], default="original",
+                   help="original-cfg4 = 4-step distilled student (defaults to --steps 4)")
+    p.add_argument("--decoder", choices=["vae", "taef2"], default="vae")
     p.add_argument("--attributes", type=Path, required=True, help="condition JSON: {global:{..}, local:{..}}")
     p.add_argument("--pose-mask", type=Path, help="grayscale 2:3 mask, white silhouette on black")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--steps", type=int, default=8)
+    p.add_argument("--steps", type=int, default=None)
     p.add_argument("--prefix", default="", help="e.g. 'tiny-' for the smoke-test models")
     p.add_argument("--threads", type=int, default=2)
     p.add_argument("--output", type=Path, required=True)
     a = p.parse_args(argv)
 
+    if a.steps is None:
+        a.steps = 4 if a.variant == "original-cfg4" else 8
     manifest = json.loads((a.dist / "manifest.json").read_text())
     io = manifest["dit"]
     schema = Schema.load(a.dist / "attributes.json")
@@ -52,8 +56,9 @@ def main(argv=None):
     g_oh = schema.onehot("global", labels.get("global", {}), io["global_onehot"][2])
     l_oh = schema.onehot("local", labels.get("local", {}), io["local_onehot"][2])
 
-    dit = TFLiteModel(a.dist / f"{a.prefix}legit-dit-{a.variant}-cfg8.tflite", a.threads)
-    dec = TFLiteModel(a.dist / f"{a.prefix}legit-vae-decoder.tflite", a.threads)
+    dit_file = {"original": "original-cfg8", "maskrefine": "maskrefine-cfg8", "original-cfg4": "original-cfg4"}[a.variant]
+    dit = TFLiteModel(a.dist / f"{a.prefix}legit-dit-{dit_file}.tflite", a.threads)
+    dec = TFLiteModel(a.dist / f"{a.prefix}legit-{a.decoder}-decoder.tflite", a.threads)
 
     mh, mw = io["pose_mask_nhwc"][1:3]
     if a.pose_mask:

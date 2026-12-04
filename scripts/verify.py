@@ -17,7 +17,9 @@ from legit_litert.audit import audit  # noqa: E402
 from legit_litert.verify import verify_dit, verify_vae  # noqa: E402
 
 VARIANTS = {"original": ("cfg8.safetensors", "legit-dit-original-cfg8"),
-            "maskrefine": ("mask-refine/cfg8.safetensors", "legit-dit-maskrefine-cfg8")}
+            "maskrefine": ("mask-refine/cfg8.safetensors", "legit-dit-maskrefine-cfg8"),
+            "original-cfg4": ("cfg4.safetensors", "legit-dit-original-cfg4")}
+DEFAULT_VARIANTS = ["original", "maskrefine"]
 
 
 def main(argv=None):
@@ -25,7 +27,8 @@ def main(argv=None):
     p.add_argument("--source", type=Path, default=Path("Legit-DiT"))
     p.add_argument("--out", type=Path, default=Path("dist"))
     p.add_argument("--tiny", action="store_true")
-    p.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
+    p.add_argument("--variants", nargs="+", default=DEFAULT_VARIANTS, choices=list(VARIANTS))
+    p.add_argument("--dit-only", action="store_true", help="skip the FLUX.2 VAE checks (e.g. when only a new DiT variant was converted)")
     p.add_argument("--fp16-sim", action="store_true", help="also run the PyTorch modules in fp16 (GPU proxy)")
     p.add_argument("--taef2", action="store_true", help="verify only TAEF2 (needs <source>/taef2 from `fetch --taef2`)")
     p.add_argument("--vae-ref-dir", type=Path, help="dir with the FLUX.2 VAE tflite files (real-latent quality check)")
@@ -63,6 +66,11 @@ def main(argv=None):
         for c in report[f"dit-{v}"]["cases"]:
             print("  seed", c["seed"], "pose", c["pose"], {k: round(x["max_abs"], 6) for k, x in c.items() if isinstance(x, dict)})
         print("  fp16 ranges:", report[f"dit-{v}"].get("fp16_ranges"))
+    if a.dit_only:
+        out_json = a.out / ("verify_report_" + "_".join(a.variants) + ".json")
+        out_json.write_text(json.dumps(report, indent=1, default=str))
+        print("report ->", out_json)
+        return
     vae_dir = (a.out / "_tiny_src" / "vae") if a.tiny else a.source / "vae"
     dec = None if a.skip_tflite else a.out / f"{prefix}legit-vae-decoder.tflite"
     enc = None if a.skip_tflite else a.out / f"{prefix}legit-vae-encoder.tflite"

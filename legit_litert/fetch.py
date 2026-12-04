@@ -6,6 +6,7 @@ into ``--dest`` (default ``./Legit-DiT``) keeping the repo layout:
     Legit-DiT/
       cfg8.safetensors                   original    student, CFG 8
       mask-refine/cfg8.safetensors       mask-refine student, CFG 8
+      cfg4.safetensors                   original    student, CFG 4 (4-step distilled; feed mode)
       vae/{config.json,diffusion_pytorch_model.safetensors}
       cache/attributes.json              attribute vocabulary
       configs/student.json
@@ -35,6 +36,7 @@ SMALL = [
 WEIGHTS = {
     "original": "cfg8.safetensors",
     "mask-refine": "mask-refine/cfg8.safetensors",
+    "original-cfg4": "cfg4.safetensors",
     "vae": "vae/diffusion_pytorch_model.safetensors",
 }
 
