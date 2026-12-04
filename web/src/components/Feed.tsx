@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Manifest } from "../lib/assets";
 import type { Vocab } from "../lib/attributes";
 import { HQ_FILES, PREFETCH_SCREENS, PREFETCH_SCREENS_WASM, type HqKind } from "../lib/config";
 import { FeedEngine, type EngineStatus, type Key } from "../lib/engine";
 import { FeedStore, THEMES, bestUrl, geometry, masonry, quality, type FeedItem, type ThemeId } from "../lib/feed";
 import type { BackendChoice, Pipeline } from "../lib/pipeline";
-import { Viewer } from "./Viewer";
+import { Crossfade, Viewer } from "./Viewer";
 
 interface Props {
   manifest: Manifest;
@@ -64,7 +64,12 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
 
   // ------------------------------------------------------------ viewport
   useEffect(() => {
-    const onResize = () => setSize((s) => ({ w: wrapRef.current?.clientWidth || s.w, vh: window.innerHeight }));
+    // Mobile browsers resize the viewport whenever the URL bar slides in/out; treat that (small, same width) as no change,
+    // otherwise the layout would be recomputed on every scroll gesture.
+    const onResize = () => setSize((s) => {
+      const w = wrapRef.current?.clientWidth || s.w, vh = window.innerHeight;
+      return w === s.w && Math.abs(vh - s.vh) < 160 ? s : { w, vh };
+    });
     window.addEventListener("resize", onResize);
     const ro = new ResizeObserver(() => { const w = wrapRef.current?.clientWidth; if (w) setSize((s) => (s.w === w ? s : { ...s, w })); });
     if (wrapRef.current) ro.observe(wrapRef.current);
@@ -89,10 +94,14 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
     return () => { window.removeEventListener("scroll", onScroll); if (raf) cancelAnimationFrame(raf); };
   }, [active, relScroll, size.vh]);
 
-  // keep each tab's own scroll position
-  useEffect(() => {
-    if (active) window.scrollTo(0, savedScroll.current);
-    return () => { savedScroll.current = window.scrollY; };
+  // Keep each tab's own scroll position.  The position is recorded from scroll events *while the feed is shown*: reading
+  // `scrollY` when the feed is being hidden is too late (the page has already been re-laid out and clamped to the Studio's height).
+  useLayoutEffect(() => {
+    if (!active) return;
+    window.scrollTo(0, savedScroll.current);
+    const rec = () => { savedScroll.current = window.scrollY; };
+    window.addEventListener("scroll", rec, { passive: true });
+    return () => window.removeEventListener("scroll", rec);
   }, [active]);
 
   // ------------------------------------------------------------ layout: how many cards per screen follows from the window's aspect ratio
@@ -133,7 +142,8 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
     const s = new FeedStore(vocab, seed, t);
     setOpenId(null); setTheme(t); setStore(s);
     engineRef.current?.setStore(s);
-    window.scrollTo(0, 0);
+    savedScroll.current = 0;
+    window.scrollTo({ top: 0 });
   }, [vocab]);
 
   useEffect(() => { (window as any).__feed = { store, engine, status, geometry: g, layout }; });
@@ -153,17 +163,19 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
 
   return (
     <div className={active ? "" : "hidden"}>
-      {/* sticky bar */}
-      <div className="sticky top-0 z-30 border-b border-white/5 bg-[#0a0a0f]/95">
-        <div className="mx-auto flex max-w-[1800px] items-center gap-2 overflow-x-auto px-3 py-2.5 sm:px-6">
-          {THEMES.map((t) => (
-            <button key={String(t.id)} className={`chip whitespace-nowrap text-sm ${theme === t.id ? "chip-on" : ""}`} onClick={() => restart(t.id)}>{t.name}</button>
-          ))}
-          <button className="chip whitespace-nowrap text-sm" onClick={() => restart(theme)} title="new random batch">🎲 Shuffle</button>
-          <span className="ml-auto hidden whitespace-nowrap text-xs text-zinc-500 sm:inline">{g.cols} cols · {g.perScreen} cards / screen</span>
-          <button className="chip whitespace-nowrap text-xs" onClick={() => setHud((v) => !v)}>
+      {/* sticky bar: theme chips scroll sideways, the status pill stays visible */}
+      <div className="sticky top-0 z-30 border-b border-white/5 bg-[#0a0a0f]/95 backdrop-blur">
+        <div className="mx-auto flex max-w-[1800px] items-center gap-2 px-3 py-2 sm:px-6 sm:py-2.5">
+          <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] pr-6">
+            {THEMES.map((t) => (
+              <button key={String(t.id)} className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${theme === t.id ? "chip-on" : ""}`} onClick={() => restart(t.id)}>{t.name}</button>
+            ))}
+            <button className="chip shrink-0 whitespace-nowrap py-1.5 text-sm" onClick={() => restart(theme)} title="new random batch">🎲 Shuffle</button>
+          </div>
+          <span className="hidden whitespace-nowrap text-xs text-zinc-500 lg:inline">{g.cols} cols · {g.perScreen} cards / screen</span>
+          <button className="chip shrink-0 whitespace-nowrap py-1.5 text-xs" onClick={() => setHud((v) => !v)} aria-label="feed engine status">
             <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${status.phase === "ready" ? "bg-emerald-400" : status.phase === "error" ? "bg-red-400" : "animate-pulse bg-amber-400"}`} />
-            {status.phase === "ready" ? `${status.backend === "webgpu" ? "WebGPU" : "Wasm"} · ${status.done} ready${status.rate > 0 ? ` · ${status.rate.toFixed(1)}/s` : ""}` : status.phase === "error" ? "error" : "loading"}
+            {status.phase === "ready" ? <>{status.backend === "webgpu" ? "GPU" : "Wasm"}<span className="hidden sm:inline"> · {status.done} ready{status.rate > 0 ? ` · ${status.rate.toFixed(1)}/s` : ""}</span><span className="sm:hidden"> · {status.done}</span></> : status.phase === "error" ? "error" : "loading"}
           </button>
         </div>
       </div>
@@ -181,7 +193,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
       <div ref={wrapRef} className="relative mx-auto w-full max-w-[1800px]" style={{ height: layout.height }}>
         {visible.map((i) => {
           const it = store.items[i], p = layout.pos[i];
-          return <Card key={it.id} it={it} p={p} onOpen={() => it.state === "ready" && setOpenId(it.id)} />;
+          return <Card key={`${store.feedSeed}:${it.id}`} it={it} p={p} onOpen={() => it.state === "ready" && setOpenId(it.id)} />;
         })}
       </div>
 
@@ -208,12 +220,12 @@ function Card({ it, p, onOpen }: { it: FeedItem; p: { x: number; y: number; w: n
       onClick={onOpen}
       disabled={it.state !== "ready"}
       aria-label={it.title}
-      className="group absolute left-0 top-0 overflow-hidden rounded-2xl bg-zinc-900 text-left outline-none ring-1 ring-white/5 transition-transform duration-200 enabled:cursor-zoom-in enabled:hover:scale-[1.015] focus-visible:ring-2 focus-visible:ring-fuchsia-400"
+      className="group absolute left-0 top-0 select-none overflow-hidden rounded-2xl bg-zinc-900 text-left outline-none ring-1 ring-white/5 transition-[scale] duration-200 enabled:cursor-zoom-in enabled:hover:scale-[1.015] enabled:active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-fuchsia-400 [-webkit-touch-callout:none]"
       style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: p.w, height: p.h }}
     >
       {url ? (
-        <img src={url} alt={it.title} draggable={false} decoding="async"
-          className={`h-full w-full object-cover ${fresh ? "animate-[xfade_.45s_ease-out_both]" : ""}`} />
+        // `Crossfade` decodes a new picture (8-step, ×4) off-screen and fades it in over the old one – no flash on upgrade
+        <div className={`absolute inset-0 ${fresh ? "animate-[xfade_.45s_ease-out_both]" : ""}`}><Crossfade src={url} /></div>
       ) : (
         <div className="relative h-full w-full overflow-hidden" style={{ background: `linear-gradient(160deg, ${it.tint}, #14141c 75%)` }}>
           {(it.state === "sampling" || it.state === "decoding") && <div className="absolute inset-0 animate-[shimmer_1.8s_linear_infinite] bg-[linear-gradient(110deg,transparent_30%,rgba(255,255,255,0.07)_50%,transparent_70%)] bg-[length:200%_100%]" />}
@@ -273,7 +285,7 @@ function Hud({ s, g, hqKind, setHqKind, manifest, n, onClose }: {
     );
   };
   return (
-    <div className="fixed bottom-3 left-3 z-40 w-[300px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/10 bg-zinc-950/95 p-3 shadow-2xl backdrop-blur">
+    <div className="fixed inset-x-0 bottom-0 z-40 rounded-t-2xl border border-white/10 bg-zinc-950/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur animate-[sheet_.2s_ease-out_both] sm:inset-x-auto sm:bottom-3 sm:left-3 sm:w-[300px] sm:rounded-2xl sm:pb-3">
       <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">Feed engine <button className="chip !py-0" onClick={onClose}>✕</button></div>
       <div className="space-y-1">
         {row("fast", "4-step DiT · cfg4")}

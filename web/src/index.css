@@ -1,7 +1,18 @@
 @import "tailwindcss";
 
 :root { color-scheme: dark; }
-body { background: #0a0a0f; color: #e4e4e7; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+/* keep the layout width constant when the viewer hides the scrollbar (otherwise the masonry reflows) */
+html { scrollbar-gutter: stable; -webkit-text-size-adjust: 100%; }
+body {
+  background: #0a0a0f; color: #e4e4e7; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* installed PWA / mobile: no pull-to-refresh or rubber-band when scrolling the endless feed */
+  overscroll-behavior-y: none; -webkit-tap-highlight-color: transparent;
+}
+button, a, select, input { touch-action: manipulation; }
+
+/* the 2:3 picture in the feed viewer: on phones it leaves room for the bottom bar, on desktop for the side panel */
+.viewer-img { height: min(calc(100dvh - 24px - 72px - env(safe-area-inset-bottom) - env(safe-area-inset-top)), calc((100vw - 24px) * 1.5)); }
+@media (min-width: 768px) { .viewer-img { height: min(calc(100dvh - 32px), calc((100vw - 400px) * 1.5)); } }
 
 @layer components {
   .chip { @apply rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-zinc-300 transition hover:bg-white/10 hover:text-white; }
@@ -14,3 +25,8 @@ body { background: #0a0a0f; color: #e4e4e7; font-family: ui-sans-serif, system-u
 @keyframes xfade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @keyframes sheet { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes pop { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes slideL { from { opacity: 0; transform: translateX(48px); } to { opacity: 1; transform: none; } }
+@keyframes slideR { from { opacity: 0; transform: translateX(-48px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+.no-scrollbar { scrollbar-width: none; } .no-scrollbar::-webkit-scrollbar { display: none; }
