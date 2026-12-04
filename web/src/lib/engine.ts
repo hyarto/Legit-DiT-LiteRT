@@ -55,6 +55,7 @@ export class FeedEngine {
   private srFailed = false;
   private srWantWasm = false;
   private initP: Promise<void> | null = null;
+  private running: Promise<void> = Promise.resolve();
   private looping = false;
   private waiter: (() => void) | null = null;
   private disposed = false;
@@ -129,13 +130,20 @@ export class FeedEngine {
 
   pause(p: boolean) { this.paused = p; this.st.paused = p; this.emit(true); if (!p) this.wake(); }
 
-  /** Free every GPU model (the engine can be `init()`-ed again). */
+  /**
+   * Free every GPU model (the engine can be `init()`-ed again straight away).  The old models are only deleted once the
+   * atom that may still be running on them has finished.
+   */
   release() {
     this.initP = null;
-    for (const k of Object.keys(this.loaded) as Key[]) this.freeModel(k);
+    this.st.phase = "idle";
+    const old = this.loaded, hqAlias = this.st.hqKind === "cfg4";
     this.loaded = {}; this.bytes = {}; this.dl = {};
     for (const k of Object.keys(this.st.models) as Key[]) this.setModel(k, { state: "idle", loaded: 0 });
-    this.st.phase = "idle"; this.emit(true);
+    this.emit(true);
+    void this.running.then(() => {
+      for (const k of Object.keys(old) as Key[]) { if (k === "hq" && hqAlias) continue; try { old[k]!.model.delete(); } catch { /* gone */ } }
+    });
   }
 
   dispose() {
@@ -289,7 +297,8 @@ export class FeedEngine {
         const atom = this.pick();
         if (!atom) { if (this.st.busy) { this.st.busy = ""; this.emit(); } await this.sleep(); continue; }
         this.st.busy = atom.name; this.emit();
-        try { await atom.run(); } catch (e) { await this.onError(e, atom); }
+        this.running = (async () => { try { await atom.run(); } catch (e) { await this.onError(e, atom); } })();
+        await this.running;
         await (atom.kind === "feed" ? frame() : tick());
       }
     } finally { this.looping = false; }

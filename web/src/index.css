@@ -10,3 +10,6 @@ body { background: #0a0a0f; color: #e4e4e7; font-family: ui-sans-serif, system-u
   .card { @apply rounded-2xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur; }
   .label { @apply mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500; }
 }
+
+@keyframes xfade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }

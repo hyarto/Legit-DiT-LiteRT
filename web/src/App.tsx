@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Feed } from "./components/Feed";
+import type { FeedItem } from "./lib/feed";
 import { fetchJson, clearWeightCache, type Manifest, type Progress } from "./lib/assets";
 import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
-import { REPO_URL, RELEASE_PAGE, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, type DecoderKind, type Variant } from "./lib/config";
+import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 
@@ -14,14 +16,18 @@ export default function App() {
   const [bootErr, setBootErr] = useState<string | null>(null);
   const [gpu, setGpu] = useState<{ ok: boolean; reason?: string; f16?: boolean; adapter?: string } | null>(null);
 
+  const [mode, setMode] = useState<"studio" | "feed">(() => (location.hash === "#feed" ? "feed" : "studio"));
+  const [feedSeen, setFeedSeen] = useState(() => location.hash === "#feed");
   const [variant, setVariant] = useState<Variant>("original");
   const [decoder, setDecoder] = useState<DecoderKind>(DEFAULT_DECODER);
-  const [choice, setChoice] = useState<BackendChoice>("auto");
-  const [precision, setPrecision] = useState<"fp16" | "fp32">("fp16");
+  // ?backend=wasm|webgpu  ?precision=fp32|fp16  ?lowmem=1  – handy for support / testing
+  const qp = useMemo(() => new URLSearchParams(location.search), []);
+  const [choice, setChoice] = useState<BackendChoice>(() => (qp.get("backend") === "wasm" || qp.get("backend") === "webgpu" ? (qp.get("backend") as BackendChoice) : "auto"));
+  const [precision, setPrecision] = useState<"fp16" | "fp32">(() => (qp.get("precision") === "fp32" ? "fp32" : "fp16"));
   const [labels, setLabels] = useState<Labels>(PRESETS[0].labels);
   const [seed, setSeed] = useState(42);
   const [hasMask, setHasMask] = useState(false);
-  const [lowMemory, setLowMemory] = useState(defaultLowMemory());
+  const [lowMemory, setLowMemory] = useState(() => (qp.has("lowmem") ? qp.get("lowmem") !== "0" : defaultLowMemory()));
 
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState("");
@@ -39,10 +45,11 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
+        await probeAssetBase();
         const [m, v] = await Promise.all([fetchJson<Manifest>("manifest.json"), fetchJson<Vocab>("attributes.json")]);
+        const p = new Pipeline(m, v); p.log = log; pipe.current = p;
         setManifest(m); setVocab(v);
         setLabels((l) => sanitize(v, l));
-        const p = new Pipeline(m, v); p.log = log; pipe.current = p;
       } catch (e) {
         setBootErr(e instanceof Error ? e.message : String(e));
       }
@@ -97,6 +104,18 @@ export default function App() {
   const setField = (g: "global" | "local", f: string, val: string) =>
     setLabels((l) => { const n = { ...l[g] }; if (val) n[f] = val; else delete n[f]; return { ...l, [g]: n }; });
 
+  const switchMode = useCallback((m: "studio" | "feed") => {
+    setMode(m);
+    if (m === "feed") setFeedSeen(true);
+    history.replaceState(null, "", m === "feed" ? "#feed" : location.pathname + location.search);
+  }, []);
+
+  const openInStudio = useCallback((it: FeedItem) => {
+    setLabels(it.labels); setSeed(it.seed); setVariant("original");
+    switchMode("studio");
+    window.scrollTo(0, 0);
+  }, [switchMode]);
+
   const localFields = useMemo(() => (vocab ? sortedFields(vocab, "local") : []), [vocab]);
   const groups = useMemo(() => {
     const used = new Set<string>();
@@ -112,20 +131,36 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,rgba(192,38,211,0.14),transparent_55%)]">
-      <header className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 pt-6">
+      <header className={`mx-auto flex flex-wrap items-center justify-between gap-3 px-5 pt-6 pb-1 ${mode === "feed" ? "max-w-[1800px] sm:px-6" : "max-w-6xl"}`}>
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-white sm:text-2xl">
             Legit-DiT <span className="text-fuchsia-400">· LiteRT</span> <span className="text-zinc-500 font-normal">web demo</span>
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">8-step CFG-distilled DiT + TAEF2 / FLUX.2 VAE decoder, running fully in your browser. Weights stream from the GitHub pre-release.</p>
+          <p className="mt-1 text-sm text-zinc-400">{mode === "feed"
+            ? "Endless feed: 4-step distilled previews, opened images re-generated in 8 steps and upscaled ×4 – all in your browser."
+            : "8-step CFG-distilled DiT + TAEF2 / FLUX.2 VAE decoder, running fully in your browser. Weights stream from the GitHub pre-release."}</p>
         </div>
         <nav className="flex items-center gap-2 text-sm">
+          <div className="flex rounded-full border border-white/10 bg-white/5 p-0.5">
+            {(["studio", "feed"] as const).map((m) => (
+              <button key={m} onClick={() => switchMode(m)} className={`rounded-full px-3.5 py-1 transition ${mode === m ? "bg-fuchsia-500/80 text-white" : "text-zinc-300 hover:text-white"}`}>
+                {m === "studio" ? "Studio" : "Endless feed"}
+              </button>
+            ))}
+          </div>
           <a className="chip" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
           <a className="chip" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights</a>
         </nav>
       </header>
 
-      <main className="mx-auto mt-5 grid max-w-6xl gap-5 px-5 pb-16 lg:grid-cols-[minmax(0,1fr)_380px]">
+      {feedSeen && manifest && vocab && pipe.current && (
+        <Feed manifest={manifest} vocab={vocab} pipe={pipe.current} active={mode === "feed"} choice={choice} precision={precision}
+          lowMemory={lowMemory} log={log} onStudio={openInStudio} />
+      )}
+      {mode === "feed" && !manifest && !bootErr && <p className="mt-10 text-center text-sm text-zinc-500">Loading manifest…</p>}
+      {mode === "feed" && bootErr && <div className="mx-auto mt-6 max-w-2xl px-5"><div className="card border-red-500/40 text-sm text-red-300">Could not load manifest / attributes: {bootErr}</div></div>}
+
+      <main className={`mx-auto mt-5 grid max-w-6xl gap-5 px-5 pb-16 lg:grid-cols-[minmax(0,1fr)_380px] ${mode === "feed" ? "hidden" : ""}`}>
         {/* ------------------------------------------------ controls */}
         <section className="space-y-4">
           {bootErr && (
