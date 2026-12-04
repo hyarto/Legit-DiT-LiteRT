@@ -154,7 +154,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
   return (
     <div className={active ? "" : "hidden"}>
       {/* sticky bar */}
-      <div className="sticky top-0 z-30 border-b border-white/5 bg-[#0a0a0f]/85 backdrop-blur">
+      <div className="sticky top-0 z-30 border-b border-white/5 bg-[#0a0a0f]/95">
         <div className="mx-auto flex max-w-[1800px] items-center gap-2 overflow-x-auto px-3 py-2.5 sm:px-6">
           {THEMES.map((t) => (
             <button key={String(t.id)} className={`chip whitespace-nowrap text-sm ${theme === t.id ? "chip-on" : ""}`} onClick={() => restart(t.id)}>{t.name}</button>
@@ -216,7 +216,7 @@ function Card({ it, p, onOpen }: { it: FeedItem; p: { x: number; y: number; w: n
           className={`h-full w-full object-cover ${fresh ? "animate-[xfade_.45s_ease-out_both]" : ""}`} />
       ) : (
         <div className="relative h-full w-full overflow-hidden" style={{ background: `linear-gradient(160deg, ${it.tint}, #14141c 75%)` }}>
-          <div className="absolute inset-0 animate-[shimmer_1.8s_linear_infinite] bg-[linear-gradient(110deg,transparent_30%,rgba(255,255,255,0.07)_50%,transparent_70%)] bg-[length:200%_100%]" />
+          {(it.state === "sampling" || it.state === "decoding") && <div className="absolute inset-0 animate-[shimmer_1.8s_linear_infinite] bg-[linear-gradient(110deg,transparent_30%,rgba(255,255,255,0.07)_50%,transparent_70%)] bg-[length:200%_100%]" />}
           <div className="absolute inset-x-0 bottom-0 p-2.5 text-[10px] text-white/50">
             {it.state === "error" ? <span className="text-red-300/80" title={it.err}>failed</span> : it.state === "queued" ? "queued" : it.state === "decoding" ? "decoding" : `sampling ${it.step}/4`}
             <div className="mt-1 h-0.5 overflow-hidden rounded bg-white/10"><div className="h-full bg-white/40 transition-all" style={{ width: `${it.state === "decoding" ? 100 : (it.step / 4) * 85}%` }} /></div>
