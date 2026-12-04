@@ -62,7 +62,7 @@ export default function App() {
       const fallback = (async () => {
         await new Promise((r) => setTimeout(r, getPwa().online ? 3000 : 0));
         const [m, v] = await Promise.all([getCachedJson<Manifest>("manifest.json"), getCachedJson<Vocab>("attributes.json")]);
-        if (m && v) { log("using the manifest saved on this device"); start(m, v); }
+        if (m && v && !started) { log("network is slow – starting from the manifest saved on this device"); start(m, v); }
       })();
       try {
         if (getSettings().mode !== "ghproxy") await probeAssetBase(); // ghproxy mode does not need the edge function
