@@ -28,7 +28,7 @@ import torch  # noqa: E402
 
 from legit_litert import fetch  # noqa: E402
 from legit_litert.attributes import Schema  # noqa: E402
-from legit_litert.convert import convert_dit, convert_vae, to_fp16_weights  # noqa: E402
+from legit_litert.convert import convert_dit, convert_taef2, convert_vae, to_fp16_weights  # noqa: E402
 from legit_litert.dit import DiTSpec, read_checkpoint  # noqa: E402
 
 VARIANTS = {
@@ -50,8 +50,11 @@ def main(argv=None):
     p.add_argument("--source", type=Path, default=Path("Legit-DiT"), help="local copy of the HF repo")
     p.add_argument("--out", type=Path, default=Path("dist"))
     p.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
-    p.add_argument("--parts", nargs="+", default=["dit", "vae-decoder", "vae-encoder"],
-                   choices=["dit", "vae-decoder", "vae-encoder"])
+    p.add_argument("--parts", nargs="+", default=["dit", "vae-decoder", "vae-encoder", "taef2-decoder", "taef2-encoder"],
+                   choices=["dit", "vae-decoder", "vae-encoder", "taef2-decoder", "taef2-encoder"])
+    p.add_argument("--merge-manifest", action="store_true",
+                   help="update an existing <out>/manifest.json instead of starting a new one "
+                        "(e.g. `--parts taef2-decoder taef2-encoder --merge-manifest`)")
     p.add_argument("--tiny", action="store_true", help="use tiny random checkpoints (pipeline test)")
     p.add_argument("--fp16-weights", action="store_true", help="also write weight-only fp16 variants (*.fp16.tflite)")
     p.add_argument("--gelu-approx", action="store_true",
@@ -78,6 +81,8 @@ def main(argv=None):
         schema_path = a.source / "cache" / "attributes.json"
 
     manifest = {"format": "legit-litert-v1", "tiny": a.tiny, "torch": torch.__version__, "files": {}}
+    if a.merge_manifest and (a.out / "manifest.json").exists():
+        manifest = json.loads((a.out / "manifest.json").read_text())
     t0 = time.time()
 
     if "dit" in a.parts:
@@ -109,6 +114,20 @@ def main(argv=None):
                              "time_feat": "cat(cos(a), sin(a)), a = (v*1000) * 10000^(-k/128), k=0..127, v in {t, dt}"},
                 "guidance": {"attribute_cfg": 3.0, "pose_guidance": 1.5, "note": "baked into the weights"},
             }
+
+    if any(x.startswith("taef2") for x in a.parts) and not a.tiny:
+        want = tuple(x.split("-")[1] for x in a.parts if x.startswith("taef2"))
+        taef2_dir = fetch.fetch_taef2(a.source / "taef2", reference_code=False) if not a.no_download else a.source / "taef2"
+        spec_hw = manifest.get("dit", {}).get("latent_nhwc", [1, 36, 24, 32])[1:3]
+        print("[taef2]", taef2_dir, flush=True)
+        for part, f in convert_taef2(taef2_dir, a.out, tuple(spec_hw), want, a.lightweight).items():
+            manifest["files"][f.name] = {"kind": f"taef2-{part}", "bytes": f.stat().st_size, "sha256": sha256(f)}
+        manifest["taef2"] = {
+            "source": "https://huggingface.co/madebyollin/taef2 (MIT)",
+            "decoder": {"input": "latent NHWC normalised (1,H,W,32) - same tensor the DiT outputs", "output": "RGB NHWC ~[-1,1] (not clamped)"},
+            "encoder": {"input": "RGB NHWC in [-1,1]", "output": "normalised latent NHWC"},
+            "note": "same latent API as the FLUX.2 VAE; no BatchNorm folding needed (taef2 is trained on the normalised latent)",
+        }
 
     if a.parts and any(x.startswith("vae") for x in a.parts):
         want = tuple(x.split("-")[1] for x in a.parts if x.startswith("vae"))

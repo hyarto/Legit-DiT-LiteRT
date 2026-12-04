@@ -66,12 +66,37 @@ def fetch(dest: Path, what=("original", "mask-refine", "vae")) -> Path:
     return dest
 
 
+TAEF2_URL = "https://huggingface.co/madebyollin/taef2/resolve/main/taef2.safetensors"
+TAESD_PY_URL = "https://raw.githubusercontent.com/madebyollin/taesd/refs/heads/main/taesd.py"
+
+
+def fetch_taef2(dest: Path, reference_code: bool = True) -> Path:
+    """Download ``taef2.safetensors`` (MIT) into ``dest`` (+ the original ``taesd.py``, only for parity checks)."""
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    for url, name in [(TAEF2_URL, "taef2.safetensors")] + ([(TAESD_PY_URL, "taesd.py")] if reference_code else []):
+        out = dest / name
+        if out.exists() and out.stat().st_size > 0:
+            continue
+        print(f"downloading {url} ...", flush=True)
+        tmp = out.with_suffix(out.suffix + ".part")
+        with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+        tmp.rename(out)
+    return dest
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dest", type=Path, default=Path("Legit-DiT"))
     p.add_argument("--what", nargs="+", default=["original", "mask-refine", "vae"],
                    choices=sorted(WEIGHTS))
+    p.add_argument("--taef2", action="store_true", help="only fetch madebyollin/taef2 into <dest>/taef2")
     a = p.parse_args(argv)
+    if a.taef2:
+        print(fetch_taef2(a.dest / "taef2"))
+        return 0
     print(fetch(a.dest, a.what))
 
 

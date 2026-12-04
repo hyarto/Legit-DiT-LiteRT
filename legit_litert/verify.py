@@ -146,3 +146,65 @@ def fp16_sim(checkpoint=None, vae_dir=None, latent_hw=(36, 24)):
         out["vae_decoder"] = dict(_stats(ref.numpy(), half.numpy()), finite=bool(torch.isfinite(half).all()),
                                   note="pixels live in [-1,1]; 1 LSB of 8-bit is 0.0078")
     return out
+
+
+# ------------------------------------------------------------------- TAEF2
+def verify_taef2(taef2_dir, dec_tflite=None, enc_tflite=None, latent_hw=(36, 24), vae_decoder=None, vae_encoder=None,
+                 image=None):
+    """TAEF2: tflite vs the original ``taesd.py`` implementation, fp16 simulation, and (optionally) quality
+    against the FLUX.2 VAE tflite files on a *real* latent (``image`` -> FLUX.2 VAE encoder -> both decoders).
+
+    Needs ``taef2.safetensors`` and ``taesd.py`` in ``taef2_dir`` (``python -m legit_litert.fetch --taef2``).
+    """
+    import copy
+    import importlib.util
+    from pathlib import Path
+
+    from safetensors.torch import load_file
+
+    from .taef2 import TAEF2DecoderStep, TAEF2EncoderStep, TAEF2G, load_taef2
+
+    d = Path(taef2_dir)
+    spec = importlib.util.spec_from_file_location("taesd", d / "taesd.py")
+    taesd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(taesd)
+    ref = taesd.TAESD(encoder_path=None, decoder_path=None, latent_channels=32, arch_variant="flux_2").eval()
+    conv = TAEF2G.to_taesd_keys(load_file(str(d / "taef2.safetensors")))
+    for part in ("encoder", "decoder"):
+        getattr(ref, part).load_state_dict({k[len(part) + 1:]: v for k, v in conv.items() if k.startswith(part + ".")})
+    mine = load_taef2(d)
+    dec, enc = TAEF2DecoderStep(mine), TAEF2EncoderStep(mine)
+    h, w = latent_hw
+    g = torch.Generator().manual_seed(11)
+    z = torch.randn(1, 32, h, w, generator=g)
+    img = torch.rand(1, 3, h * 8, w * 8, generator=g) * 2 - 1
+    report = {}
+    with torch.no_grad():
+        a = (ref.decoder(z) * 2 - 1).permute(0, 2, 3, 1)
+        b = dec(z.permute(0, 2, 3, 1))
+        report["decoder_torch_vs_taesd"] = _stats(a.numpy(), b.numpy())
+        ea = ref.encoder(img * 0.5 + 0.5).permute(0, 2, 3, 1)
+        eb = enc(img.permute(0, 2, 3, 1))
+        report["encoder_torch_vs_taesd"] = _stats(ea.numpy(), eb.numpy())
+        if dec_tflite:
+            report["decoder_tflite_vs_taesd"] = _stats(a.numpy(), TFLiteModel(dec_tflite)(latent=z.permute(0, 2, 3, 1).numpy()))
+        if enc_tflite:
+            report["encoder_tflite_vs_taesd"] = _stats(ea.numpy(), TFLiteModel(enc_tflite)(image=img.permute(0, 2, 3, 1).numpy()))
+        # fp16 proxy for an fp16 GPU delegate
+        half = copy.deepcopy(dec).half()(z.permute(0, 2, 3, 1).half()).float()
+        report["decoder_fp16_sim"] = dict(_stats(a.numpy(), half.numpy()), finite=bool(torch.isfinite(half).all()),
+                                          note="pixels live in [-1,1]; 1 LSB of 8-bit is 0.0078")
+        half = copy.deepcopy(enc).half()(img.permute(0, 2, 3, 1).half()).float()
+        report["encoder_fp16_sim"] = dict(_stats(ea.numpy(), half.numpy()), finite=bool(torch.isfinite(half).all()))
+    if dec_tflite and vae_decoder and vae_encoder and image is not None:
+        x = np.asarray(image, np.float32)[None]                      # (1, 8h, 8w, 3) in [-1, 1]
+        zr = TFLiteModel(vae_encoder)(image=x)                       # real, BN-normalised latent
+        fl, ta = TFLiteModel(vae_decoder)(latent=zr), TFLiteModel(dec_tflite)(latent=zr)
+
+        def psnr(p, q):
+            p, q = (np.clip(p, -1, 1) + 1) * 127.5, (np.clip(q, -1, 1) + 1) * 127.5
+            return float(10 * np.log10(255 ** 2 / np.mean((p - q) ** 2)))
+
+        report["real_latent_psnr_db"] = {"flux_vae_vs_source": psnr(fl, x), "taef2_vs_source": psnr(ta, x),
+                                         "taef2_vs_flux_vae": psnr(ta, fl)}
+    return report

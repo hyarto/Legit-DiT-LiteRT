@@ -67,6 +67,23 @@ def convert_vae(vae_dir, out_dir, latent_hw=(36, 24), parts=("decoder", "encoder
     return outs
 
 
+# ---------------------------------------------------------------- TAEF2 (tiny VAE)
+def convert_taef2(taef2_path, out_dir, latent_hw=(36, 24), parts=("decoder", "encoder"), lightweight=False):
+    """madebyollin/taef2 -> ``legit-taef2-{decoder,encoder}.tflite`` (same latent API as the FLUX.2 VAE)."""
+    from .taef2 import TAEF2DecoderStep, TAEF2EncoderStep, load_taef2
+
+    m = load_taef2(taef2_path)
+    h, w = latent_hw
+    out_dir, outs = Path(out_dir), {}
+    if "decoder" in parts:
+        outs["decoder"] = _export(TAEF2DecoderStep(m), dict(latent=torch.randn(1, h, w, 32)),
+                                  out_dir / "legit-taef2-decoder.tflite", lightweight)
+    if "encoder" in parts:
+        outs["encoder"] = _export(TAEF2EncoderStep(m), dict(image=torch.rand(1, h * 8, w * 8, 3) * 2 - 1),
+                                  out_dir / "legit-taef2-encoder.tflite", lightweight)
+    return outs
+
+
 # --------------------------------------------------------------- fp16 weights
 def to_fp16_weights(src, dst):
     """Weight-only fp16 (float casting) with ai-edge-quantizer; activations / I/O stay float32.
