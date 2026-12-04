@@ -1,0 +1,291 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchJson, clearWeightCache, type Manifest, type Progress } from "./lib/assets";
+import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
+import { REPO_URL, RELEASE_PAGE, type Variant } from "./lib/config";
+import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
+import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
+
+interface Dl { loaded: number; total: number; phase: string }
+const mb = (n: number) => (n / 1e6).toFixed(0);
+
+export default function App() {
+  const [manifest, setManifest] = useState<Manifest | null>(null);
+  const [vocab, setVocab] = useState<Vocab | null>(null);
+  const [bootErr, setBootErr] = useState<string | null>(null);
+  const [gpu, setGpu] = useState<{ ok: boolean; reason?: string; f16?: boolean; adapter?: string } | null>(null);
+
+  const [variant, setVariant] = useState<Variant>("original");
+  const [choice, setChoice] = useState<BackendChoice>("auto");
+  const [precision, setPrecision] = useState<"fp16" | "fp32">("fp16");
+  const [labels, setLabels] = useState<Labels>(PRESETS[0].labels);
+  const [seed, setSeed] = useState(42);
+  const [hasMask, setHasMask] = useState(false);
+  const [lowMemory, setLowMemory] = useState(defaultLowMemory());
+
+  const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState("");
+  const [step, setStep] = useState<[number, number] | null>(null);
+  const [dl, setDl] = useState<Record<string, Dl>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [result, setResult] = useState<{ url: string; timings: { dit: number; decode: number; total: number }; backend: string; seed: number; variant: Variant } | null>(null);
+  const [gallery, setGallery] = useState<{ url: string; seed: number }[]>([]);
+
+  const pipe = useRef<Pipeline | null>(null);
+  const maskRef = useRef<MaskHandle>(null);
+  const log = useCallback((m: string) => { console.log("[legit]", m); setLogs((l) => [...l.slice(-60), `${new Date().toLocaleTimeString()}  ${m}`]); }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [m, v] = await Promise.all([fetchJson<Manifest>("manifest.json"), fetchJson<Vocab>("attributes.json")]);
+        setManifest(m); setVocab(v);
+        setLabels((l) => sanitize(v, l));
+        const p = new Pipeline(m, v); p.log = log; pipe.current = p;
+      } catch (e) {
+        setBootErr(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    webgpuUsable().then(setGpu);
+  }, [log]);
+
+  const generate = useCallback(async (opts?: { noise?: Float32Array; seed?: number }) => {
+    const p = pipe.current;
+    if (!p || busy) return;
+    setBusy(true); setErr(null); setResult(null);
+    p.precision = precision;
+    const onProg: Progress = ({ name, loaded, total, phase }) => setDl((d) => ({ ...d, [name]: { loaded, total, phase } }));
+    try {
+      const t0 = performance.now();
+      const useSeed = opts?.seed ?? seed;
+      const mask = variant === "maskrefine" ? maskRef.current?.read() ?? null : null;
+      const r = await p.generate({
+        variant, labels, seed: useSeed, mask, noise: opts?.noise, choice, lowMemory, onProgress: onProg,
+        onLoad: (w) => setStage(`Loading ${w}`),
+        onStage: (s) => { setStage(s === "sampling" ? "Sampling" : "Decoding"); setStep(null); },
+        onStep: (i, n) => setStep([i, n]),
+      });
+      const cv = document.createElement("canvas");
+      cv.width = r.image.width; cv.height = r.image.height;
+      cv.getContext("2d")!.putImageData(r.image, 0, 0);
+      const url = cv.toDataURL("image/png");
+      setResult({ url, timings: r.timings, backend: p.dit!.backend, seed: useSeed, variant });
+      setGallery((g) => [{ url, seed: useSeed }, ...g].slice(0, 12));
+      log(`done in ${((performance.now() - t0) / 1000).toFixed(1)}s (DiT ${(r.timings.dit / 1000).toFixed(2)}s, VAE ${(r.timings.decode / 1000).toFixed(2)}s)`);
+      return r;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log(`ERROR ${msg}`); setErr(msg);
+    } finally {
+      setBusy(false); setStage(""); setStep(null);
+    }
+  }, [busy, choice, labels, log, lowMemory, precision, seed, variant]);
+
+  // debug / test hook
+  useEffect(() => {
+    (window as any).__legit = { generate, pipe: () => pipe.current, setLabels, setVariant, setChoice, setPrecision, setLowMemory, logs: () => logs };
+  });
+
+  const setField = (g: "global" | "local", f: string, val: string) =>
+    setLabels((l) => { const n = { ...l[g] }; if (val) n[f] = val; else delete n[f]; return { ...l, [g]: n }; });
+
+  const localFields = useMemo(() => (vocab ? sortedFields(vocab, "local") : []), [vocab]);
+  const groups = useMemo(() => {
+    const used = new Set<string>();
+    const gs = GROUPS.map((g) => { const f = localFields.filter(g.match); f.forEach((x) => used.add(x)); return { title: g.title, fields: f }; });
+    const rest = localFields.filter((f) => !used.has(f));
+    if (rest.length) gs.push({ title: "Other", fields: rest });
+    return gs;
+  }, [localFields]);
+
+  const totalDl = Object.values(dl);
+  const dlBusy = busy && totalDl.some((d) => d.phase !== "cache" && d.loaded < d.total);
+  const gpuLabel = gpu == null ? "checking WebGPU…" : gpu.ok ? `WebGPU${gpu.adapter ? ` · ${gpu.adapter}` : ""}${gpu.f16 ? " · f16" : ""}` : `No WebGPU (${gpu.reason ?? "unsupported"}) → CPU/Wasm`;
+
+  return (
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,rgba(192,38,211,0.14),transparent_55%)]">
+      <header className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 pt-6">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-white sm:text-2xl">
+            Legit-DiT <span className="text-fuchsia-400">· LiteRT</span> <span className="text-zinc-500 font-normal">web demo</span>
+          </h1>
+          <p className="mt-1 text-sm text-zinc-400">8-step CFG-distilled DiT + FLUX.2 VAE, running fully in your browser. Weights stream from the GitHub pre-release.</p>
+        </div>
+        <nav className="flex items-center gap-2 text-sm">
+          <a className="chip" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
+          <a className="chip" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights</a>
+        </nav>
+      </header>
+
+      <main className="mx-auto mt-5 grid max-w-6xl gap-5 px-5 pb-16 lg:grid-cols-[minmax(0,1fr)_380px]">
+        {/* ------------------------------------------------ controls */}
+        <section className="space-y-4">
+          {bootErr && (
+            <div className="card border-red-500/40 text-sm text-red-300">
+              Could not load manifest / attributes from the release: {bootErr}
+              <div className="mt-1 text-xs text-red-300/70">Deployed on Vercel the files are proxied by <code>/api/asset</code>. For local files use <code>?assets=/path/to/dir/</code>.</div>
+            </div>
+          )}
+
+          <div className="card grid gap-4 sm:grid-cols-2">
+            <div>
+              <span className="label">Model</span>
+              <div className="flex gap-2">
+                {(["original", "maskrefine"] as Variant[]).map((v) => (
+                  <button key={v} onClick={() => setVariant(v)} className={`chip flex-1 py-2 text-sm ${variant === v ? "chip-on" : ""}`}>
+                    {v === "original" ? "Original CFG 8" : "Mask-refine CFG 8"}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-xs text-zinc-500">{variant === "maskrefine" ? "Optionally guided by a pose silhouette (draw on the right)." : "Text-attribute conditioned; no pose mask."}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <span className="label">Backend</span>
+                <select className="field" value={choice} onChange={(e) => setChoice(e.target.value as BackendChoice)}>
+                  <option value="auto">Auto (WebGPU if available)</option>
+                  <option value="webgpu">WebGPU</option>
+                  <option value="wasm">CPU (Wasm)</option>
+                </select>
+              </div>
+              <div>
+                <span className="label">GPU precision</span>
+                <select className="field" value={precision} onChange={(e) => setPrecision(e.target.value as "fp16" | "fp32")}>
+                  <option value="fp16">fp16 (fast)</option>
+                  <option value="fp32">fp32 (safe)</option>
+                </select>
+              </div>
+              <label className="col-span-2 flex cursor-pointer items-center gap-2 text-xs text-zinc-400">
+                <input type="checkbox" checked={lowMemory} onChange={(e) => setLowMemory(e.target.checked)} className="accent-fuchsia-400" />
+                Low-memory mode (one model resident at a time; weights re-read from cache)
+              </label>
+              <div className="col-span-2">
+                <span className="label">Seed</span>
+                <div className="flex gap-2">
+                  <input type="number" className="field" value={seed} onChange={(e) => setSeed(Math.max(0, Math.floor(+e.target.value || 0)))} />
+                  <button className="chip" onClick={() => setSeed(Math.floor(Math.random() * 1e6))}>🎲</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">Attributes</h2>
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {PRESETS.map((p) => <button key={p.name} className="chip" onClick={() => vocab && setLabels(sanitize(vocab, p.labels))}>{p.name}</button>)}
+                <button className="chip" onClick={() => vocab && setLabels(randomLabels(vocab))}>🎲 Random</button>
+              </div>
+            </div>
+            {!vocab ? <p className="text-sm text-zinc-500">Loading vocabulary…</p> : (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="mb-2 text-xs font-semibold text-fuchsia-300">Global</h3>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    {sortedFields(vocab, "global").map((f) => (
+                      <Select key={f} name={f} values={vocab.global[f]} value={labels.global[f] ?? ""} onChange={(v) => setField("global", f, v)} />
+                    ))}
+                  </div>
+                </div>
+                {groups.map((g) => (
+                  <div key={g.title}>
+                    <h3 className="mb-2 text-xs font-semibold text-fuchsia-300">{g.title}</h3>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {g.fields.map((f) => (
+                        <div key={f} className={f === "garment_description" ? "col-span-2 sm:col-span-3" : ""}>
+                          <Select name={f} values={vocab.local[f]} value={labels.local[f] ?? ""} onChange={(v) => setField("local", f, v)} />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* ------------------------------------------------ output */}
+        <aside className="space-y-4 lg:sticky lg:top-4 lg:self-start">
+          <div className="card">
+            <div className="mx-auto aspect-[2/3] w-full max-w-[288px] overflow-hidden rounded-xl border border-white/10 bg-zinc-950">
+              {result ? (
+                <img src={result.url} alt="generated" className="h-full w-full object-cover [image-rendering:auto]" />
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-zinc-500">
+                  {busy ? <div className="h-8 w-8 animate-spin rounded-full border-2 border-fuchsia-400 border-t-transparent" /> : <span className="text-3xl">🧦</span>}
+                  <span>{busy ? stage || "Working…" : "Pick attributes and press Generate"}</span>
+                </div>
+              )}
+            </div>
+
+            <button
+              disabled={busy || !manifest || !vocab}
+              onClick={() => generate()}
+              className="mt-4 w-full rounded-xl bg-gradient-to-r from-fuchsia-500 to-violet-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-fuchsia-900/30 transition enabled:hover:brightness-110 disabled:opacity-50"
+            >
+              {busy ? `${stage}${step ? ` ${step[0]}/${step[1]}` : "…"}` : "Generate"}
+            </button>
+            {step && <div className="mt-2 h-1.5 overflow-hidden rounded bg-white/10"><div className="h-full bg-fuchsia-400 transition-all" style={{ width: `${(step[0] / step[1]) * 100}%` }} /></div>}
+
+            {err && <p className="mt-3 break-words rounded-lg bg-red-500/10 p-2 text-xs text-red-300">{err}</p>}
+
+            {result && (
+              <div className="mt-3 flex items-center justify-between text-xs text-zinc-400">
+                <span>{result.backend} · DiT {(result.timings.dit / 1000).toFixed(1)}s · VAE {(result.timings.decode / 1000).toFixed(1)}s</span>
+                <a className="chip" href={result.url} download={`legit-${result.variant}-${result.seed}.png`}>Save PNG</a>
+              </div>
+            )}
+
+            {(dlBusy || (busy && totalDl.length > 0)) && (
+              <div className="mt-3 space-y-1.5">
+                {Object.entries(dl).map(([name, d]) => (
+                  <div key={name} className="text-[11px] text-zinc-400">
+                    <div className="flex justify-between"><span className="truncate">{name}</span><span>{d.phase === "cache" ? "cached" : d.phase === "verify" ? "verifying" : `${mb(d.loaded)}/${mb(d.total)} MB`}</span></div>
+                    <div className="h-1 overflow-hidden rounded bg-white/10"><div className="h-full bg-violet-400" style={{ width: `${(d.loaded / Math.max(d.total, 1)) * 100}%` }} /></div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className={`card ${variant === "maskrefine" ? "" : "hidden"}`}>
+            <h2 className="mb-2 flex items-center justify-between text-sm font-semibold text-white">Pose mask <span className="text-xs font-normal text-zinc-500">{hasMask ? "active" : "empty = no guidance"}</span></h2>
+            <MaskEditor ref={maskRef} onChange={setHasMask} />
+          </div>
+
+          {gallery.length > 1 && (
+            <div className="card">
+              <h2 className="mb-2 text-sm font-semibold text-white">History</h2>
+              <div className="grid grid-cols-4 gap-2">
+                {gallery.map((g, i) => <img key={i} src={g.url} title={`seed ${g.seed}`} className="aspect-[2/3] w-full cursor-pointer rounded-md object-cover" onClick={() => setResult((r) => r && { ...r, url: g.url, seed: g.seed })} />)}
+              </div>
+            </div>
+          )}
+
+          <div className="card text-xs text-zinc-400">
+            <div className="flex items-center gap-2"><span className={`h-2 w-2 rounded-full ${gpu?.ok ? "bg-emerald-400" : "bg-amber-400"}`} />{gpuLabel}</div>
+            {runtimeInfo() && <div className="mt-1 text-zinc-500">LiteRT.js runtime: {runtimeInfo()}</div>}
+            {manifest && <div className="mt-1 text-zinc-500">Weights: {Object.keys(manifest.files).length} files · DiT step {Object.values(manifest.files).find((f: any) => f.checkpoint_step)?.["checkpoint_step" as never] ?? "?"}</div>}
+            <details className="mt-2">
+              <summary className="cursor-pointer text-zinc-300">Log</summary>
+              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap text-[10px] text-zinc-500">{logs.join("\n") || "—"}</pre>
+              <button className="chip mt-1" onClick={async () => { await clearWeightCache(); log("weight cache cleared"); setDl({}); }}>Clear cached weights</button>
+            </details>
+          </div>
+        </aside>
+      </main>
+    </div>
+  );
+}
+
+function Select({ name, values, value, onChange }: { name: string; values: string[]; value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="block">
+      <span className="label">{pretty(name)}</span>
+      <select className="field" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">— unset —</option>
+        {values.map((v) => <option key={v} value={v}>{pretty(v)}</option>)}
+      </select>
+    </label>
+  );
+}

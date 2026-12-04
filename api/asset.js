@@ -1,0 +1,71 @@
+// Vercel Edge Function: same-origin, CORS-friendly proxy for the model files in the GitHub pre-release.
+//
+// github.com/<repo>/releases/download/... redirects to a storage host that sends no CORS headers,
+// so a browser page cannot fetch the weights directly.  This function follows the redirect on the
+// server and streams the bytes back (no size limit while streaming; nothing is buffered).
+//
+//   GET /api/asset?name=legit-dit-original-cfg8.tflite
+//
+// Environment variables (all optional):
+//   GH_REPO         default "hyarto/Legit-DiT-LiteRT"
+//   GH_RELEASE_TAG  default "v0.1.0-pre"
+export const config = { runtime: "edge" };
+
+const REPO = (typeof process !== "undefined" && process.env && process.env.GH_REPO) || "hyarto/Legit-DiT-LiteRT";
+const TAG = (typeof process !== "undefined" && process.env && process.env.GH_RELEASE_TAG) || "v0.1.0-pre";
+
+const ALLOWED = new Set([
+  "manifest.json",
+  "attributes.json",
+  "verify_report.json",
+  "legit-dit-original-cfg8.tflite",
+  "legit-dit-maskrefine-cfg8.tflite",
+  "legit-vae-decoder.tflite",
+  "legit-vae-encoder.tflite",
+]);
+
+const CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, HEAD, OPTIONS",
+  "access-control-allow-headers": "range",
+  "access-control-expose-headers": "content-length, content-range, accept-ranges, etag",
+};
+
+export default async function handler(req) {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405, headers: CORS });
+
+  const url = new URL(req.url);
+  const name = url.searchParams.get("name") || "";
+  if (!ALLOWED.has(name)) return new Response(`unknown asset "${name}"`, { status: 404, headers: CORS });
+
+  const tag = url.searchParams.get("tag") || TAG;
+  if (!/^[\w.\-]+$/.test(tag)) return new Response("bad tag", { status: 400, headers: CORS });
+
+  const upstreamUrl = `https://github.com/${REPO}/releases/download/${tag}/${name}`;
+  const headers = { "user-agent": "legit-dit-litert-web-demo" };
+  const range = req.headers.get("range");
+  if (range) headers.range = range;
+
+  let upstream;
+  try {
+    upstream = await fetch(upstreamUrl, { method: req.method, headers, redirect: "follow" });
+  } catch (e) {
+    return new Response(`upstream fetch failed: ${e}`, { status: 502, headers: CORS });
+  }
+  if (!upstream.ok && upstream.status !== 206) {
+    return new Response(`upstream HTTP ${upstream.status} for ${upstreamUrl}`, { status: upstream.status === 404 ? 404 : 502, headers: CORS });
+  }
+
+  const out = new Headers(CORS);
+  out.set("content-type", name.endsWith(".json") ? "application/json" : "application/octet-stream");
+  for (const h of ["content-length", "content-range", "accept-ranges", "etag"]) {
+    const v = upstream.headers.get(h);
+    if (v) out.set(h, v);
+  }
+  // Manifest/vocab may be re-published (weights replaced) → short cache.  The big files are addressed
+  // by `&v=<sha256>` from the manifest, so they can be cached for a long time.
+  const versioned = url.searchParams.has("v");
+  out.set("cache-control", versioned ? "public, max-age=31536000, immutable" : "public, max-age=0, s-maxage=60, must-revalidate");
+  return new Response(req.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: out });
+}
