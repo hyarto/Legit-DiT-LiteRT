@@ -8,8 +8,8 @@
 | `legit-dit-maskrefine-cfg8.tflite` | mask-refine CFG 8,单步速度场 | 243 MB |
 | `legit-vae-decoder.tflite` | 归一化 latent → RGB | 200 MB |
 | `legit-vae-encoder.tflite` | RGB → 归一化 latent(img2img 用) | 139 MB |
-| `legit-taef2-decoder.tflite` | **[TAEF2](https://huggingface.co/madebyollin/taef2) 解码器**(tiny VAE):归一化 latent → RGB,web demo 默认使用 | 5.7 MB |
-| `legit-taef2-encoder.tflite` | TAEF2 编码器 | 5.7 MB |
+| `legit-taef2-decoder.tflite` | **TAEF2 解码器(蒸馏版)**:[madebyollin/taef2](https://huggingface.co/madebyollin/taef2) 的解码器在 Legit-DiT 自己的数据上微调([`taef2-distill.safetensors`](https://huggingface.co/heyanzhuo/Legit-DiT/blob/main/taef2-distill.safetensors)),归一化 latent → RGB,web demo 默认使用 | 5.7 MB |
+| `legit-taef2-encoder.tflite` | TAEF2 编码器(蒸馏只改了解码器,编码器权重与原版逐位相同) | 5.7 MB |
 | `legit-dit-original-cfg4.tflite` | original **CFG 4 蒸馏学生(4 步)**,feed 模式的预览模型;也支持 8 步 | 243 MB |
 | `realesr-general-x4v3-t128-fp16.tflite` | Real-ESRGAN x4v3 超分(固定 128×128 tile → 512×512,fp16 权重),[来源](https://github.com/hyarto/depthpro2-litert-android/blob/main/tools/export_realesrgan.py) | 2.5 MB |
 | `attributes.json`, `manifest.json` | 属性词表、I/O 规格、采样说明 | |
@@ -71,11 +71,35 @@ GPU delegate 对 rank>4 张量、int64、gather、fp16 下的大数值都很敏�
 
 ![FLUX.2 VAE(左)vs TAEF2(右),同一 latent](docs/decoder-compare.png)
 
-> TAEF2 细节略软于 FLUX.2 VAE,换来 35× 小、20×+ 快。fp16 同样**没法在软件 WebGPU 上验证**(SwiftShader 无 `shader-f16`),依据是 CPU fp16 模拟。
+### 蒸馏版 TAEF2 decoder(`taef2-distill.safetensors`)
+
+[`heyanzhuo/Legit-DiT/taef2-distill.safetensors`](https://huggingface.co/heyanzhuo/Legit-DiT/blob/main/taef2-distill.safetensors) 是在 Legit-DiT 自己的数据上微调的 TAEF2。与原版比:key / shape / dtype 完全一致(158 个张量),**只有 decoder 变了**(79/79 个张量,权重相对差 9.8%),**encoder 的 79 个张量与原版逐位相同**,所以同一套 GPU 友好图、同样的算子,直接转换即可,release 里只替换了 `legit-taef2-decoder.tflite`(文件名不变,manifest 的 sha256 变化,浏览器会自动重新下载)。
+
+| 验证(真实权重) | 结果 |
+|---|---|
+| tflite(CPU) vs 原作者 `taesd.py`(同一份蒸馏权重) | 解码器 4e-6,编码器 3e-6(最大绝对误差) |
+| fp16 模拟(CPU),解码器 | 4.5e-3(8bit 1 LSB = 7.8e-3),全部有限;真实 latent 上卷积激活峰值 17.6(fp16 上限 65504) |
+| **16 个真实 DiT latent**(随机属性 + 随机 seed,cfg8 × 8 步),以 FLUX.2 VAE 解码为参考的 PSNR | **原版 taef2 31.3 dB → 蒸馏版 34.3 dB(平均 +3.0 dB,16/16 都提升,+2.5 ~ +3.8 dB)** |
+
+![FLUX.2 VAE | 原版 taef2 | 蒸馏版 taef2,同一 latent](docs/taef2-distill-compare.png)
+
+> 诚实声明:蒸馏版明显更接近 FLUX.2 VAE(更准的颜色和纹理),但按 PSNR 衡量并不是"数学无损"(34.3 dB,不是 ∞)。上表是 CPU 上的数值结果;沙箱没有 Chromium / GPU,**新 decoder 没有重新在浏览器 WebGPU 上跑过**——图结构、算子、shape 与旧版完全相同(旧版已验证 `fully accelerated`),只有权重数值不同。
+
+```bash
+python -m legit_litert.fetch --dest Legit-DiT --taef2                       # 蒸馏版 + 原版 + taesd.py
+python scripts/convert.py --source Legit-DiT --out dist --parts taef2-decoder --merge-manifest   # 默认 --taef2-variant distill
+python scripts/verify.py  --taef2 --source Legit-DiT --out dist                                  # 与 taesd.py 对照
+# 真实 latent 上 原版 vs 蒸馏版(以 FLUX.2 VAE 为参考),需要 release 里的 DiT / VAE decoder
+python scripts/compare_taef2.py --dist <release-files> --base-decoder old/legit-taef2-decoder.tflite \
+    --distill-decoder dist/legit-taef2-decoder.tflite -n 16 --save-latents lat.npy --grid docs/taef2-distill-compare.png
+# 想回到原版:--taef2-variant base
+```
+
+> 上面的 PSNR / 对比图是**原版** TAEF2(蒸馏前)的数字:细节略软于 FLUX.2 VAE,换来 35× 小、20×+ 快。fp16 同样**没法在软件 WebGPU 上验证**(SwiftShader 无 `shader-f16`),依据是 CPU fp16 模拟。
 
 ```bash
 # cfg4 蒸馏版:python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants original-cfg4 --merge-manifest
-python -m legit_litert.fetch --dest Legit-DiT --taef2                    # taef2.safetensors (+ taesd.py 仅对照用)
+python -m legit_litert.fetch --dest Legit-DiT --taef2                    # taef2-distill.safetensors(蒸馏版,默认)+ taef2.safetensors(原版)+ taesd.py(仅对照用)
 python scripts/convert.py --source Legit-DiT --out dist --parts taef2-decoder taef2-encoder --merge-manifest
 python scripts/verify.py  --taef2 --source Legit-DiT --out dist          # 加 --vae-ref-dir D --image X.png 做真实 latent 质量对比
 ```
@@ -128,7 +152,7 @@ pytest tests -q
 权重不进仓库,运行时从本仓库的 GitHub pre-release(`v0.1.0-pre`)拉取,并按 `manifest.json` 里的 sha256 校验、写入 Cache Storage(同一份权重只下载一次;替换 release 里的权重后 sha 变化,会自动重新下载)。
 
 * 两个 variant(original / mask-refine,后者可在画布上画姿态剪影),全部属性下拉框,seed,历史,PNG 下载
-* **解码器可选**:默认 **TAEF2**(5.7 MB,几乎瞬时),界面里一键切回 FLUX.2 VAE(200 MB,更锐利);release 里没有 TAEF2 文件时自动退回 VAE。TAEF2 很小,低内存模式下也和 DiT 同时驻留
+* **解码器可选**:默认 **TAEF2 蒸馏版**(5.7 MB,几乎瞬时),界面里一键切回 FLUX.2 VAE(200 MB,更锐利);release 里没有 TAEF2 文件时自动退回 VAE。TAEF2 很小,低内存模式下也和 DiT 同时驻留
 * 低内存模式(默认在 `deviceMemory < 8` 时开启):同一时刻只驻留一个模型
 * GPU 精度 fp16 / fp32;fp16 产生 NaN 时提示并切到 fp32
 

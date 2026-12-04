@@ -199,7 +199,7 @@ export default function App() {
                   })}
                 </div>
                 <p className="mt-1 text-xs text-zinc-500">
-                  {decoder === "taef2" ? "madebyollin/taef2: ~35× smaller and much faster, slightly softer detail." : "Original FLUX.2 VAE decoder: sharpest, but 200 MB and slow."}
+                  {decoder === "taef2" ? "TAEF2 fine-tuned on Legit-DiT data (distilled from the FLUX.2 VAE): ~35× smaller and much faster, close to the VAE." : "Original FLUX.2 VAE decoder: sharpest, but 200 MB and slow."}
                 </p>
               </div>
               <div>
