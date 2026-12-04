@@ -76,7 +76,7 @@ export default function App() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log(`ERROR ${msg}`);
-      if (/NaN\/Inf/.test(msg) && precision === "fp16" && p.backend === "webgpu") {
+      if (/NaN\/Inf|output is constant/.test(msg) && precision === "fp16" && p.backend === "webgpu") {
         log("fp16 produced NaN/Inf – retrying with fp32 GPU precision");
         setPrecision("fp32"); p.precision = "fp32";
         setBusy(false); setErr("fp16 overflowed on this GPU – switched to fp32, press Generate again.");
@@ -158,7 +158,7 @@ export default function App() {
               <div>
                 <span className="label">GPU precision</span>
                 <select className="field" value={precision} onChange={(e) => setPrecision(e.target.value as "fp16" | "fp32")}>
-                  <option value="fp16">fp16 (fast)</option>
+                  <option value="fp16" disabled={!!gpu?.ok && !gpu.f16}>fp16 (fast){gpu?.ok && !gpu.f16 ? " – needs shader-f16" : ""}</option>
                   <option value="fp32">fp32 (safe)</option>
                 </select>
               </div>

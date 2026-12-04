@@ -73,6 +73,13 @@ export function gaussianNoise(n: number, seed: number): Float32Array {
   return out;
 }
 
+/** A WebGPU shader that failed to compile does not throw – the model just returns zeros / a constant. Catch that. */
+function assertAlive(a: Float32Array, what: string, precision: string) {
+  let mn = Infinity, mx = -Infinity;
+  for (let i = 0; i < a.length; i++) { const v = a[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+  if (mx === mn) throw new Error(`${what}: output is constant (${mn}) – all zeros / WebGPU shaders probably failed to compile (${precision})`);
+}
+
 // ---------------------------------------------------------------- runtime
 let runtimeReady: Promise<void> | null = null;
 let runtimeFlavor = "";
@@ -199,6 +206,12 @@ export class Pipeline {
   async generate(o: GenerateOptions): Promise<GenerateResult> {
     const choice = o.choice ?? "auto";
     const low = o.lowMemory ?? defaultLowMemory();
+    // LiteRT.js emits `f16` WGSL for precision "fp16" even when the adapter lacks `shader-f16`; the shaders are then
+    // invalid and the GPU silently returns zeros.  Never request fp16 on such adapters.
+    if (this.precision === "fp16" && choice !== "wasm") {
+      const g = await webgpuUsable();
+      if (g.ok && !g.f16) { this.precision = "fp32"; this.log("adapter has no shader-f16 → using fp32 GPU precision"); }
+    }
     if (low) { this.dec?.model.delete(); this.dec = null; }
     o.onLoad?.("DiT");
     await this.ensureDit(o.variant, choice, o.onProgress);
@@ -227,6 +240,7 @@ export class Pipeline {
         pose_mask: [mask, [1, MH, MW, 1]],
         pose_present: [new Float32Array([hasMask ? 1 : 0]), [1]],
       });
+      if (this.backend === "webgpu") assertAlive(v, `DiT step ${i + 1}`, this.precision);
       for (let k = 0; k < x.length; k++) {
         if (!Number.isFinite(v[k])) throw new Error(`step ${i + 1}: DiT produced NaN/Inf (backend ${this.backend}, ${this.precision})`);
         x[k] -= dt * v[k];
@@ -246,6 +260,7 @@ export class Pipeline {
     const tEnd = performance.now();
     if (low) { this.dec?.model.delete(); this.dec = null; }
 
+    if (this.backend === "webgpu") assertAlive(img, "VAE decoder", this.precision);
     const [h, w] = this.decShape(img.length);
     const px = new Uint8ClampedArray(h * w * 4);
     for (let i = 0; i < h * w; i++) {

@@ -116,16 +116,24 @@ cd web && npm install && npm run dev
 
 ### 浏览器端验证
 
-在无头 Chromium(SwiftShader 软件 WebGPU / Wasm)里用固定噪声 + 固定属性与 Python `ai_edge_litert` 参考输出逐项对比:
+用 `web/scripts/serve-local.mjs`(模拟 `/api/asset`,权重来自 pre-release)+ `web/scripts/browser-test.mjs`(无头 Chromium,SwiftShader 软件 WebGPU),固定 seed 42、固定属性,走应用里真实的 `Pipeline.generate`(8 步 + VAE 解码):
 
-| 后端 | 模型 | latent 最大误差 | 像素最大差 |
-|---|---|---|---|
-| Wasm | original | 2.8e-5 | 1 / 255 |
-| Wasm | mask-refine(带 mask) | 2.4e-6 | 0 |
-| WebGPU fp32 | VAE decoder | 7.9e-6(输出) | – |
-| WebGPU fp32 | DiT(整图 offload,`isFullyAccelerated = true`) | 见 `web/` 提交记录 | |
+| 后端 | 模型 | DiT | VAE | latent[0:8] 与 Wasm 差 | 图像均值/方差 |
+|---|---|---|---|---|---|
+| Wasm | original | XNNPACK | XNNPACK | – | 112.3761 / 62.2777 |
+| **WebGPU fp32** | original | `fully accelerated` | `fully accelerated` | ≤ 1e-6 | 112.3762 / 62.2776 |
+| Wasm | mask-refine + 姿态 mask | XNNPACK | XNNPACK | – | 118.8099 / 47.6054 |
+| **WebGPU fp32** | mask-refine + 姿态 mask | `fully accelerated` | `fully accelerated` | ≤ 1e-6 | 118.8100 / 47.6054 |
 
-> WebGPU 路径是在**软件**实现上验证的(沙箱没有真 GPU),真机 fp16 的数值/速度未实测;若有问题,界面里切到 fp32 即可。
+```bash
+cd web && npm ci && npm run build
+ASSET_DIR=/path/to/release-files node scripts/serve-local.mjs &      # http://localhost:4173
+PW_DIR=/path/with/playwright-core node scripts/browser-test.mjs --backend webgpu --precision fp32 --variant maskrefine --mask
+```
+
+> 软件 WebGPU 很慢(DiT ≈ 12 s/步,VAE ≈ 3 min,且约需 4–5 GB 内存+swap);真机 GPU 上是显存而不是主机内存。**fp16 没法在软件 WebGPU 上验证**(SwiftShader 没有 `shader-f16`),真机上若 fp16 出问题,界面会自动提示并切到 fp32。
+>
+> ⚠️ 已知坑:适配器**没有** `shader-f16` 时,LiteRT.js 的 `precision: "fp16"` 仍会生成含 `f16` 类型的 WGSL → 着色器编译失败,但**不抛异常**,模型静默输出全零(最终是一张纯灰图)。demo 现在在这种适配器上强制 fp32,并对 WebGPU 输出做"常量输出"检查,不会再静默出垃圾图。
 
 ## 范围
 
