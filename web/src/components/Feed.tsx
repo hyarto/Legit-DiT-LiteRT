@@ -140,6 +140,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
   // ------------------------------------------------------------ actions
   const restart = useCallback((t: ThemeId, seed = newSeed()) => {
     const s = new FeedStore(vocab, seed, t);
+    storeRef.current.revoke(); // the old batch is gone – free its pictures
     setOpenId(null); setTheme(t); setStore(s);
     engineRef.current?.setStore(s);
     savedScroll.current = 0;
@@ -224,7 +225,7 @@ function Card({ it, p, onOpen }: { it: FeedItem; p: { x: number; y: number; w: n
       style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: p.w, height: p.h }}
     >
       {url ? (
-        // `Crossfade` decodes a new picture (8-step, ×4) off-screen and fades it in over the old one – no flash on upgrade
+        // `Crossfade` decodes the new picture (8-step) off-screen and fades it in over the old one – no flash on upgrade
         <div className={`absolute inset-0 ${fresh ? "animate-[xfade_.45s_ease-out_both]" : ""}`}><Crossfade src={url} /></div>
       ) : (
         <div className="relative h-full w-full overflow-hidden" style={{ background: `linear-gradient(160deg, ${it.tint}, #14141c 75%)` }}>
@@ -238,7 +239,7 @@ function Card({ it, p, onOpen }: { it: FeedItem; p: { x: number; y: number; w: n
       {url && (
         <>
           <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent p-2.5 pt-8 text-[11px] capitalize text-white opacity-0 transition-opacity group-hover:opacity-100">{it.title}</div>
-          {q >= 2 && <span className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/55 px-1.5 py-0.5 text-[9px] font-medium text-white/80 backdrop-blur">{q === 3 ? "×4" : "8-step"}</span>}
+          {q >= 2 && <span className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/55 px-1.5 py-0.5 text-[9px] font-medium text-white/80 backdrop-blur">8-step</span>}
         </>
       )}
     </button>
@@ -291,7 +292,6 @@ function Hud({ s, g, hqKind, setHqKind, manifest, n, onClose }: {
         {row("fast", "4-step DiT · cfg4")}
         {row("dec", "TAEF2 decoder")}
         {row("hq", `8-step DiT · ${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
-        {row("sr", "Real-ESRGAN ×4")}
       </div>
       <div className="mt-2 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
         {s.backend ?? "…"} · {s.precision} · {n} cards laid out · {g.cols}×{Math.round(g.perScreen / g.cols)} per screen

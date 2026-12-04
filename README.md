@@ -11,7 +11,7 @@
 | `legit-taef2-decoder.tflite` | **TAEF2 解码器(蒸馏版)**:[madebyollin/taef2](https://huggingface.co/madebyollin/taef2) 的解码器在 Legit-DiT 自己的数据上微调([`taef2-distill.safetensors`](https://huggingface.co/heyanzhuo/Legit-DiT/blob/main/taef2-distill.safetensors)),归一化 latent → RGB,web demo 默认使用 | 5.7 MB |
 | `legit-taef2-encoder.tflite` | TAEF2 编码器(蒸馏只改了解码器,编码器权重与原版逐位相同) | 5.7 MB |
 | `legit-dit-original-cfg4.tflite` | original **CFG 4 蒸馏学生(4 步)**,feed 模式的预览模型;也支持 8 步 | 243 MB |
-| `realesr-general-x4v3-t128-fp16.tflite` | Real-ESRGAN x4v3 超分(固定 128×128 tile → 512×512,fp16 权重),[来源](https://github.com/hyarto/depthpro2-litert-android/blob/main/tools/export_realesrgan.py) | 2.5 MB |
+| `realesr-general-x4v3-t128-fp16.tflite` | Real-ESRGAN x4v3(**web demo 已不再使用**:无尽流最后的超分阶段已在所有模式下移除,文件仅保留在 release 里) | 2.5 MB |
 | `attributes.json`, `manifest.json` | 属性词表、I/O 规格、采样说明 | |
 
 转换好的模型在 GitHub Releases(prerelease)里。
@@ -163,29 +163,26 @@ pytest tests -q
 | 阶段 | 模型 | 说明 |
 |---|---|---|
 | feed 预览 | `legit-dit-original-cfg4`(**4 步**)+ TAEF2 | 随机属性 + 随机 seed,后台预生成;**当前屏优先,往下最多预缓存 5 整屏**(Wasm 后端只预缓存 1 屏) |
-| 点开图片 | cfg8(8 步)或 cfg4×8 + TAEF2 | **同一个 seed、同一份噪声**立即重新生成 8 步图,完成后淡入替换预览 |
-| 再往后 | Real-ESRGAN x4v3 | 192×288 的 8 步图按 128 tile(重叠 + 羽化融合)超分到 **768×1152**,完成后再淡入替换 |
+| 点开图片 | cfg8(8 步)或 cfg4×8 + TAEF2 | **同一个 seed、同一份噪声**立即重新生成 8 步图,完成后淡入替换预览。这就是最终图(无超分),保存为无损 PNG |
 
 * **每屏数量按窗口宽高比自动决定**:列数由宽度决定(手机 2 列、平板 3 列、桌面 5–8 列),每屏行数由高度 / 卡片高度决定。例:390×844 → 2×4=7 张/屏,1280×800 → 5×2=12,1920×1080 → 7×3=22。卡片高度有 2:3 / 3:4 / 5:6 几档裁切以保留瀑布流的参差感(放大查看始终是完整 2:3)。
-* **两次替换都是"无痕"的**:新图先 `decode()`,再以完全相同的几何叠在旧图上淡入,没有加载态、没有位置跳动;右侧面板和底部发丝线只显示进度。键盘 ←/→ 切图,Esc 关闭,**Edit in Studio** 把属性 + seed 带回 Studio。
-* **调度**:所有 GPU 工作拆成最小原子(一个 DiT 步 / 一次解码 / 一个超分 tile / 一次编译),在同一个循环里串行执行,每个原子之后重新决策 —— 点开图片触发的精修可以在**步级别**插队后台 feed,已算好的 feed 步不会丢。HQ 权重(cfg8,243 MB)和 ESRGAN 在 feed 起来后于后台下载,当前屏完成后才编译;低内存模式下 8 步直接复用 cfg4(同一个已编译模型,不再多占一份)。
-* 出错处理:fp16 在 GPU 上产出 NaN/常量 → 整个 feed 切 fp32 并重算在途图片;ESRGAN 在 WebGPU 失败 → 退到 Wasm;cfg8 编译失败 → 退到 cfg4×8。
+* **预览→8 步的替换是"无痕"的**:新图先 `decode()`,再以完全相同的几何叠在旧图上淡入,没有加载态、没有位置跳动;右侧面板和底部发丝线只显示进度。键盘 ←/→ 切图,Esc 关闭,**Edit in Studio** 把属性 + seed 带回 Studio。
+* **调度**:所有 GPU 工作拆成最小原子(一个 DiT 步 / 一次解码 / 一次编译),在同一个循环里串行执行,每个原子之后重新决策 —— 点开图片触发的精修可以在**步级别**插队后台 feed,已算好的 feed 步不会丢。HQ 权重(cfg8,243 MB)在 feed 起来后于后台下载,当前屏完成后才编译;低内存模式下 8 步直接复用 cfg4(同一个已编译模型,不再多占一份)。
+* 出错处理:fp16 在 GPU 上产出 NaN/常量 → 整个 feed 切 fp32 并重算在途图片;cfg8 编译失败 → 退到 cfg4×8。
 * URL 参数:`?backend=wasm|webgpu`、`?precision=fp32|fp16`、`?lowmem=1|0`。
 
 ```bash
-# feed 的端到端测试(无头 Chromium,Wasm 后端;SR 单独在 WebGPU(SwiftShader) 上也测过)
+# feed 的端到端测试(无头 Chromium,Wasm 后端)
 cd web && npm run build && ASSET_DIR=/path/to/release-files node scripts/serve-local.mjs &
-PW_DIR=/path/with/playwright-core node scripts/feed-test.mjs --backend wasm --ready 4 [--lowmem 0]   # 4 步 → 8 步 → ×4 全流程
+PW_DIR=/path/with/playwright-core node scripts/feed-test.mjs --backend wasm --ready 4 [--lowmem 0]   # 4 步 → 8 步 全流程
 PW_DIR=... node scripts/feed-scroll-test.mjs                                                        # 每屏数量 / 滚动优先级 / 预缓存范围
-PW_DIR=... node scripts/sr-test.mjs --precision fp32                                                # ESRGAN tile:Wasm vs WebGPU
 ```
 
 | 验证(真实权重) | 结果 |
 |---|---|
 | cfg4 tflite(CPU)vs 原版 PyTorch(DiT,有/无 pose) | ≤ 7.2e-6(`docs/verify_report_original-cfg4.json`) |
 | cfg4 元数据 | `sampling_steps=[4,8]`,shift 3.0,与 8 步共用同一采样时间表 |
-| Real-ESRGAN tile,WebGPU(SwiftShader,fp32) | `fully accelerated`,与 Wasm 相差 8.4e-6;输出范围 [-0.07, 1.08](host 端 clamp) |
-| 浏览器 feed(Wasm):4 步预览 → 8 步 → ×4(768×1152) | 全流程通过(cfg4×8 与 cfg8 两种 HQ 模型都测过) |
+| 浏览器 feed(Wasm):4 步预览 → 8 步 | 全流程通过(cfg4×8 与 cfg8 两种 HQ 模型都测过) |
 
 > 同样的诚实声明:沙箱没有真 GPU,feed 里的 DiT 没有在 WebGPU 上跑过(软件 WebGPU 要 4–5 GB);cfg4 与 cfg8 是同一结构、同一套算子,cfg8 的 WebGPU 全加速结论适用。
 

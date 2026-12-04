@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pretty } from "../lib/attributes";
-import { HQ_STEPS, SR_SCALE } from "../lib/config";
+import { HQ_STEPS } from "../lib/config";
 import type { FeedEngine } from "../lib/engine";
 import { bestUrl, quality, type FeedItem } from "../lib/feed";
 
 /**
  * Shows `src`; when `src` changes the new image is decoded first and then faded in *on top of* the old one
- * (identical geometry), so replacing the 4-step preview by the 8-step image and then by the ×4 super-resolved one
- * has no flash, no jump and no loading state.  Used by the viewer and by the feed cards.
+ * (identical geometry), so replacing the 4-step preview by the 8-step image has no flash, no jump and no loading state.  Used by the viewer and by the feed cards.
  */
 export function Crossfade({ src, className = "" }: { src: string; className?: string }) {
   const [layers, setLayers] = useState<{ src: string; key: number }[]>([{ src, key: 0 }]);
@@ -51,17 +50,26 @@ const SWIPE_X = 64, SWIPE_Y = 96;
 export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
   item: FeedItem; engine: FeedEngine; onClose: () => void; onPrev?: () => void; onNext?: () => void; onStudio: (it: FeedItem) => void;
 }) {
-  // kick off the 8-step re-generation immediately; cancelled when the viewer closes / moves on
-  useEffect(() => engine.refine(item.id), [engine, item.id]);
+  // kick off the 8-step re-generation immediately; cancelled when the viewer closes / moves on.  `tries` re-runs it after a failure.
+  const [tries, setTries] = useState(0);
+  useEffect(() => engine.refine(item.id), [engine, item.id, tries]);
 
   // direction the next image enters from (set only when navigating, so the entrance animation never replays)
   const [slide, setSlide] = useState<1 | -1 | 0>(0);
-  const go = (dir: 1 | -1) => {
+  // true for the render right after a swipe: the dragged card is replaced by the next one, so the drag offset must reset *instantly*
+  const [snap, setSnap] = useState(false);
+  const go = (dir: 1 | -1, swiped = false) => {
     const f = dir > 0 ? onNext : onPrev;
     if (!f) return;
     setSlide(dir);
+    if (swiped) setSnap(true);
     f();
   };
+  useEffect(() => {
+    if (!snap) return;
+    const id = requestAnimationFrame(() => requestAnimationFrame(() => setSnap(false)));
+    return () => cancelAnimationFrame(id);
+  }, [snap, item.id]);
 
   // the latest callbacks, so the listeners below are registered once
   const cb = useRef({ onClose, go });
@@ -83,13 +91,16 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
   }, []);
 
   // The system back button / back gesture closes the viewer instead of leaving the app (matters in the installed PWA).
+  // The entry is pushed one tick late so React StrictMode's throw-away first mount never touches the history.
   useEffect(() => {
-    history.pushState({ legitViewer: true }, "", location.href);
-    const pop = () => cb.current.onClose();
+    let pushed = false;
+    const t = setTimeout(() => { history.pushState({ legitViewer: true }, "", location.href); pushed = true; }, 0);
+    const pop = () => { pushed = false; cb.current.onClose(); };
     window.addEventListener("popstate", pop);
     return () => {
+      clearTimeout(t);
       window.removeEventListener("popstate", pop);
-      if (history.state?.legitViewer) history.back();
+      if (pushed && history.state?.legitViewer) history.back();
     };
   }, []);
 
@@ -99,6 +110,7 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
 
   const onDown = (e: React.PointerEvent) => {
     if (e.pointerType === "mouse") return; // desktop uses buttons / keys
+    if (start.current) return;             // a second finger must not hijack the gesture
     start.current = { x: e.clientX, y: e.clientY, id: e.pointerId, axis: null };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
@@ -116,30 +128,31 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
     start.current = null;
     const dx = e.clientX - s.x, dy = e.clientY - s.y;
     setDrag(null);
-    if (s.axis === "x" && dx < -SWIPE_X) go(1);
-    else if (s.axis === "x" && dx > SWIPE_X) go(-1);
+    if (s.axis === "x" && dx < -SWIPE_X && onNext) go(1, true);
+    else if (s.axis === "x" && dx > SWIPE_X && onPrev) go(-1, true);
     else if (s.axis === "y" && dy > SWIPE_Y) onClose();
   };
   const cancelDrag = () => { start.current = null; setDrag(null); };
 
   const q = quality(item);
   const url = bestUrl(item);
-  const w = item.rw ?? 192, h = item.rh ?? 288;
-  const res = q === 3 ? `${w * SR_SCALE}×${h * SR_SCALE}` : `${w}×${h}`;
   const r = item.rstage;
-  const stepsText = r === "wait-model" ? (item.rmsg ?? "waiting for the 8-step model…") : `${item.rstep}/${HQ_STEPS}`;
-  const working = r !== "done" && r !== "idle" && r !== "unavailable" && r !== "error";
-  const mobileStatus = q === 3 ? "×4 ✓" : q === 2 ? (r === "sr" ? `×4 · tile ${item.rtile}/${item.rtiles || "…"}` : r === "unavailable" ? "8-step ✓" : "8-step ✓ · upscaling…") : r === "wait-model" ? (item.rmsg ?? "loading 8-step…") : `8-step ${item.rstep}/${HQ_STEPS}`;
+  const failed = r === "error";
+  const working = !failed && q < 2;
+  const stepsText = r === "wait-model" ? (item.rmsg ?? "waiting for the 8-step model…") : r === "decoding" ? "decoding…" : `${item.rstep}/${HQ_STEPS}`;
+  const mobileStatus = q === 2 ? `8-step ✓ · ${item.rw ?? 192}×${item.rh ?? 288}` : failed ? "8-step failed" : r === "wait-model" ? (item.rmsg ?? "loading 8-step…") : r === "decoding" ? "8-step · decoding…" : `8-step ${item.rstep}/${HQ_STEPS}`;
 
   const download = useCallback(() => {
     if (!url) return;
     const a = document.createElement("a");
     a.href = url;
-    a.download = `legit-${item.seed}-${q === 3 ? "x4.png" : q === 2 ? "8step.jpg" : "4step.jpg"}`;
-    a.click();
+    a.download = `legit-${item.seed}-${q === 2 ? "8step.png" : "4step.jpg"}`;
+    document.body.appendChild(a); a.click(); a.remove();
   }, [url, item.seed, q]);
 
-  const dragStyle = drag ? { transform: `translate(${drag.dx}px, ${drag.dy}px) rotate(${drag.dx / 40}deg) scale(${1 - Math.min(Math.abs(drag.dy), 300) / 1500})`, transition: "none" } : { transition: "transform .22s ease-out" };
+  const dragStyle = drag
+    ? { transform: `translate(${drag.dx}px, ${drag.dy}px) rotate(${drag.dx / 40}deg) scale(${1 - Math.min(Math.abs(drag.dy), 300) / 1500})`, transition: "none" }
+    : snap ? { transition: "none" } : { transition: "transform .22s ease-out" };
   const backdropOpacity = drag ? Math.max(0.35, 1 - Math.max(drag.dy, 0) / 450) : 1;
 
   return (
@@ -158,8 +171,7 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
             {/* quiet progress hairline along the bottom edge – the only trace of the background refinement */}
             {working && (
               <div className="absolute inset-x-0 bottom-0 h-0.5 bg-white/10">
-                <div className="h-full bg-fuchsia-400/80 transition-all duration-300"
-                  style={{ width: `${r === "sr" ? 50 + (item.rtiles ? (item.rtile / item.rtiles) * 50 : 0) : r === "decoding" ? 48 : (item.rstep / HQ_STEPS) * 45}%` }} />
+                <div className="h-full bg-fuchsia-400/80 transition-all duration-300" style={{ width: `${r === "decoding" ? 96 : (item.rstep / HQ_STEPS) * 90}%` }} />
               </div>
             )}
           </div>
@@ -177,13 +189,16 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
             </div>
             <ul className="mt-3 space-y-2 text-xs">
               <li className="flex items-center gap-2 text-zinc-300"><Dot on />4-step preview <span className="text-zinc-500">cfg4 · TAEF2</span></li>
-              <li className="flex items-center gap-2 text-zinc-300"><Dot on={!!item.hq} busy={!item.hq && r !== "error"} />8-step image
-                <span className="text-zinc-500">{item.hq ? `${engine.hqKind === "cfg8" ? "cfg8" : "cfg4×8"} · TAEF2` : r === "error" ? "failed" : stepsText}</span></li>
-              <li className="flex items-center gap-2 text-zinc-300"><Dot on={!!item.sr} busy={!!item.hq && !item.sr && r !== "unavailable"} />Real-ESRGAN ×4
-                <span className="text-zinc-500">{item.sr ? "done" : r === "unavailable" ? "unavailable" : item.hq ? (item.rtiles ? `tile ${item.rtile}/${item.rtiles}` : item.rmsg ?? "…") : "after the 8-step image"}</span></li>
+              <li className="flex items-center gap-2 text-zinc-300"><Dot on={!!item.hq} busy={!item.hq && !failed} />8-step image
+                <span className="text-zinc-500">{item.hq ? `${engine.hqKind === "cfg8" ? "cfg8" : "cfg4×8"} · TAEF2` : failed ? "failed" : stepsText}</span></li>
             </ul>
-            {(r === "error" || r === "unavailable") && item.rmsg && <p className="mt-2 break-words rounded-lg bg-red-500/10 p-2 text-[11px] text-red-300">{item.rmsg}</p>}
-            <div className="mt-3 text-[11px] text-zinc-500">showing {res}</div>
+            {failed && (
+              <div className="mt-2 rounded-lg bg-red-500/10 p-2 text-[11px] text-red-300">
+                <p className="break-words">{item.rmsg ?? "8-step generation failed"}</p>
+                <button className="chip mt-1.5 !py-0.5" onClick={() => setTries((n) => n + 1)}>Retry</button>
+              </div>
+            )}
+            <div className="mt-3 text-[11px] text-zinc-500">showing {item.rw ?? 192}×{item.rh ?? 288}{q === 2 ? " · final" : " · preview"}</div>
           </div>
 
           <div className="card">
@@ -195,7 +210,7 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
 
           <div className="flex gap-2">
             <button className="chip flex-1 py-2 text-sm" onClick={() => go(-1)} disabled={!onPrev}>←</button>
-            <button className="chip flex-[2] py-2 text-sm" onClick={download}>Save {q === 3 ? "PNG ×4" : q === 2 ? "8-step" : "preview"}</button>
+            <button className="chip flex-[2] py-2 text-sm" onClick={download}>Save {q === 2 ? "PNG" : "preview"}</button>
             <button className="chip flex-[2] py-2 text-sm" onClick={() => onStudio(item)}>Edit in Studio</button>
             <button className="chip flex-1 py-2 text-sm" onClick={() => go(1)} disabled={!onNext}>→</button>
           </div>
@@ -208,8 +223,9 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
         <button className="chip !px-3.5 !py-2.5 text-base leading-none" onClick={() => go(-1)} disabled={!onPrev} aria-label="previous">‹</button>
         <div className="min-w-0 flex-1 px-1">
           <div className="truncate text-xs font-medium capitalize text-white">{item.title}</div>
-          <div className="truncate text-[11px] text-zinc-400">{mobileStatus}</div>
+          <div className={`truncate text-[11px] ${failed ? "text-red-300" : "text-zinc-400"}`}>{mobileStatus}</div>
         </div>
+        {failed && <button className="chip !py-2.5 text-sm" onClick={() => setTries((n) => n + 1)}>Retry</button>}
         <button className="chip !px-3.5 !py-2.5 text-base leading-none" onClick={() => go(1)} disabled={!onNext} aria-label="next">›</button>
         <button className="chip !py-2.5 text-sm" onClick={download}>Save</button>
         <button className="chip !py-2.5 text-sm" onClick={() => onStudio(item)}>Studio</button>

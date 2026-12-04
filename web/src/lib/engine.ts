@@ -2,21 +2,22 @@
  * Endless-feed engine.
  *
  *  - feed previews : 4-step distilled student (cfg4) + TAEF2 tiny decoder, pre-generated in the background
- *  - on open       : 8-step image (cfg8 student, or cfg4 run for 8 steps) from the *same* seed → TAEF2 → Real-ESRGAN ×4
+ *  - on open       : 8-step image (cfg8 student, or cfg4 run for 8 steps) from the *same* seed → TAEF2.  That is the final
+ *                    image – there is no super-resolution stage any more (in no mode).
  *
- * Everything that touches the GPU is split into small "atoms" (one DiT step, one decode, one SR tile, one
+ * Everything that touches the GPU is split into small "atoms" (one DiT step, one decode, one
  * compile) that run strictly one after another in a single loop.  After every atom the loop re-evaluates what is
  * most important, so a refine job started from the viewer pre-empts the background feed at step granularity
  * without losing any already-computed step of the feed image that was in flight.
  */
 import { loadWeights, type Manifest } from "./assets";
 import { onehot, type Vocab } from "./attributes";
-import { DECODER_FILES, FEED_DIT_FILE, FEED_STEPS, HQ_FILES, HQ_STEPS, SR_FILE, SR_TILE, type HqKind } from "./config";
+import { DECODER_FILES, FEED_DIT_FILE, FEED_STEPS, HQ_FILES, HQ_STEPS, type HqKind } from "./config";
 import type { FeedItem, FeedStore } from "./feed";
+import { imageDataToBlob, toUnit, unitToImageData } from "./image";
 import { Pipeline, assertAlive, ensureRuntime, flowSchedule, gaussianNoise, timeFeatures, webgpuUsable, type Backend, type BackendChoice, type Loaded } from "./pipeline";
-import { SrCompositor, imageDataToBlob, toUnit, unitToImageData } from "./sr";
 
-export type Key = "fast" | "dec" | "hq" | "sr";
+export type Key = "fast" | "dec" | "hq";
 export interface ModelInfo { state: "idle" | "downloading" | "downloaded" | "compiling" | "ready" | "error"; loaded: number; total: number; note?: string; full?: boolean; backend?: Backend }
 export interface EngineStatus {
   phase: "idle" | "loading" | "ready" | "error";
@@ -33,10 +34,7 @@ export interface EngineStatus {
 
 interface Sampler { x: Float32Array; i: number; times: Float32Array; gOne: Float32Array; lOne: Float32Array; seed: number }
 interface FeedJob extends Sampler { item: FeedItem; fails: number }
-interface RefineJob extends Sampler {
-  id: number; cancelled: boolean; stage: "sampling" | "decoding" | "sr";
-  comp?: SrCompositor; ti: number; fails: number; srOnWasm?: boolean;
-}
+interface RefineJob extends Sampler { id: number; cancelled: boolean; stage: "sampling" | "decoding" }
 interface Atom { name: string; kind: "feed" | "refine" | "compile" | "core"; run: () => Promise<void>; job?: FeedJob | RefineJob; key?: Key }
 
 const NUMERIC_FAIL = /NaN\/Inf|output is constant/;
@@ -52,8 +50,6 @@ export class FeedEngine {
   private refineJob: RefineJob | null = null;
   private wanted: number[] = [];
   private inViewPending = 1;
-  private srFailed = false;
-  private srWantWasm = false;
   private initP: Promise<void> | null = null;
   private running: Promise<void> = Promise.resolve();
   private looping = false;
@@ -81,7 +77,7 @@ export class FeedEngine {
     this.zeroMask = new Float32Array(MH * MW);
     const m = (): ModelInfo => ({ state: "idle", loaded: 0, total: 0 });
     if (hqKind === "cfg8" && !manifest.files[HQ_FILES.cfg8]) hqKind = "cfg4";
-    this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m(), sr: m() }, done: 0, rate: 0, paused: false, busy: "" };
+    this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "" };
     this.status = this.st;
     document.addEventListener("visibilitychange", this.onVis);
   }
@@ -92,7 +88,7 @@ export class FeedEngine {
   private emit(now = false) {
     const fire = () => {
       this.emitTimer = null;
-      this.status = { ...this.st, models: { fast: { ...this.st.models.fast }, dec: { ...this.st.models.dec }, hq: { ...this.st.models.hq }, sr: { ...this.st.models.sr } } };
+      this.status = { ...this.st, models: { fast: { ...this.st.models.fast }, dec: { ...this.st.models.dec }, hq: { ...this.st.models.hq } } };
       this.subs.forEach((f) => f());
     };
     if (now) { if (this.emitTimer) clearTimeout(this.emitTimer); fire(); }
@@ -163,23 +159,22 @@ export class FeedEngine {
   }
 
   /**
-   * Viewer opened `id`: immediately start the 8-step re-generation (same seed) and then super-resolution.
+   * Viewer opened `id`: immediately start the 8-step re-generation (same seed).
    * Returns a cancel function (viewer closed / moved to another image).
    */
   refine(id: number): () => void {
     const it = this.store.items[id];
     if (!it) return () => {};
-    if (it.sr) { this.store.update(id, { rstage: "done" }); return () => {}; }
+    if (it.hq) { this.store.update(id, { rstage: "done" }); return () => {}; }
     if (this.refineJob && this.refineJob.id === id && !this.refineJob.cancelled) { const j = this.refineJob; return () => this.cancelRefine(j); }
     if (this.refineJob) this.cancelRefine(this.refineJob);
     const job: RefineJob = {
-      ...this.sampler(it, HQ_STEPS), id, cancelled: false, stage: it.hq && it.raw ? "sr" : "sampling", ti: 0, fails: 0,
+      ...this.sampler(it, HQ_STEPS), id, cancelled: false, stage: "sampling",
     };
     this.refineJob = job;
-    this.store.update(id, { rstage: job.stage === "sr" ? "sr" : "wait-model", rstep: 0, rtile: 0, rtiles: 0, rmsg: undefined });
-    // the HQ weights (and SR) are only downloaded when needed – make sure that has started
+    this.store.update(id, { rstage: "wait-model", rstep: 0, rmsg: undefined });
+    // the HQ weights are only downloaded when needed – make sure that has started
     this.download("hq").catch(() => {});
-    if (!this.srFailed && this.manifest.files[SR_FILE]) this.download("sr").catch(() => {});
     this.wake();
     return () => this.cancelRefine(job);
   }
@@ -189,12 +184,12 @@ export class FeedEngine {
     job.cancelled = true;
     if (this.refineJob === job) this.refineJob = null;
     const it = this.store.items[job.id];
-    if (it && it.rstage !== "done" && it.rstage !== "unavailable") this.store.update(job.id, { rstage: "idle" });
+    if (it && it.rstage !== "done") this.store.update(job.id, { rstage: "idle" });
   }
 
   // ------------------------------------------------------------------ models
   private fileOf(k: Key): string {
-    return k === "fast" ? FEED_DIT_FILE : k === "dec" ? DECODER_FILES.taef2 : k === "sr" ? SR_FILE : HQ_FILES[this.st.hqKind];
+    return k === "fast" ? FEED_DIT_FILE : k === "dec" ? DECODER_FILES.taef2 : HQ_FILES[this.st.hqKind];
   }
 
   /** hq with cfg4 is the very same compiled model as `fast` (cfg4 supports 4 and 8 steps). */
@@ -236,14 +231,7 @@ export class FeedEngine {
     const bytes = this.bytes[k] ?? (await this.download(k));
     this.setModel(k, { state: "compiling" }, true);
     this.pipe.precision = this.st.precision;
-    let l: Loaded;
-    try {
-      l = await this.pipe.compile(bytes, k === "sr" && this.srWantWasm ? "wasm" : this.backend, file);
-    } catch (e) {
-      // the tiny SR model may still run on Wasm when WebGPU refuses it
-      if (k === "sr" && this.backend === "webgpu") { this.say(`SR: WebGPU compile failed (${errMsg(e)}) → Wasm`); this.srWantWasm = true; l = await this.pipe.compile(bytes, "wasm", file); }
-      else throw e;
-    }
+    const l = await this.pipe.compile(bytes, this.backend, file);
     this.loaded[k] = l;
     delete this.bytes[k]; delete this.dl[k]; // weights stay in Cache Storage; do not keep 243 MB on the JS heap
     this.setModel(k, { state: "ready", full: l.full, backend: l.backend, note: undefined }, true);
@@ -277,8 +265,7 @@ export class FeedEngine {
       await this.compileCore();
     }
     this.st.phase = "ready"; this.emit(true);
-    // in the background: SR weights (tiny) and the 8-step weights – downloads only, no GPU work yet
-    if (this.manifest.files[SR_FILE]) void this.download("sr").catch(() => {});
+    // in the background: the 8-step weights – download only, no GPU work yet
     void this.download("hq").catch(() => {});
     if (!this.looping) void this.loop();
     this.wake();
@@ -313,9 +300,7 @@ export class FeedEngine {
     if (rj && rj.cancelled) this.refineJob = null;
     else if (rj) { const a = this.refineAtom(rj); if (a) return a; }
 
-    // 2. background compiles (never while a refine job still has runnable work – handled above)
-    if (!this.srFailed && !this.loaded.sr && this.bytes.sr && this.manifest.files[SR_FILE] && this.st.done >= 1)
-      return { name: "compiling SR", kind: "compile", key: "sr", run: async () => { await this.compileModel("sr"); } };
+    // 2. background compile of the 8-step model (never while a refine job still has runnable work – handled above)
     if (this.st.hqKind === "cfg8" && !this.loaded.hq && this.bytes.hq && this.inViewPending === 0)
       return { name: "compiling 8-step model", kind: "compile", key: "hq", run: async () => { await this.compileModel("hq"); } };
 
@@ -376,13 +361,15 @@ export class FeedEngine {
   // ------------------------------------------------------------------ feed atoms
   private feedAtom(job: FeedJob): Atom {
     const id = job.item.id;
+    const store = this.store; // an atom that outlives a shuffle must not write into the new batch (ids are reused)
     if (job.i < FEED_STEPS) {
       return {
         name: `feed #${id} step ${job.i + 1}/${FEED_STEPS}`, kind: "feed", job,
         run: async () => {
-          if (job.i === 0) this.store.update(id, { state: "sampling", step: 0 });
+          if (job.i === 0) store.update(id, { state: "sampling", step: 0 });
           await this.ditStep(this.loaded.fast!, job, "feed");
-          this.store.update(id, { step: job.i, ...(job.i >= FEED_STEPS ? { state: "decoding" as const } : {}) });
+          if (this.store !== store) return;
+          store.update(id, { step: job.i, ...(job.i >= FEED_STEPS ? { state: "decoding" as const } : {}) });
         },
       };
     }
@@ -391,8 +378,9 @@ export class FeedEngine {
       run: async () => {
         const { img, w, h } = await this.decode(job.x);
         const blob = await imageDataToBlob(unitToImageData(toUnit(img), w, h), "image/jpeg", 0.9);
+        if (this.store !== store) return; // the batch was replaced while this was running
         this.jobs.delete(id);
-        this.store.update(id, { state: "ready", fast: URL.createObjectURL(blob), readyAt: performance.now() });
+        store.update(id, { state: "ready", fast: URL.createObjectURL(blob), readyAt: performance.now() });
         this.st.done++;
         this.doneTimes.push(performance.now()); if (this.doneTimes.length > 10) this.doneTimes.shift();
         if (this.doneTimes.length >= 2) this.st.rate = ((this.doneTimes.length - 1) * 1000) / (this.doneTimes[this.doneTimes.length - 1] - this.doneTimes[0]);
@@ -404,6 +392,7 @@ export class FeedEngine {
   // ------------------------------------------------------------------ refine atoms
   private refineAtom(job: RefineJob): Atom | null {
     const id = job.id;
+    const store = this.store;
     if (job.stage === "sampling") {
       const hq = this.hqLoaded();
       if (!hq) {
@@ -417,70 +406,23 @@ export class FeedEngine {
         name: `refine #${id} step ${job.i + 1}/${HQ_STEPS}`, kind: "refine", job,
         run: async () => {
           await this.ditStep(hq, job, "8-step");
-          this.store.update(id, { rstage: "sampling", rstep: job.i, rmsg: undefined });
+          if (job.cancelled || this.store !== store) return;
+          store.update(id, { rstage: "sampling", rstep: job.i, rmsg: undefined });
           if (job.i >= HQ_STEPS) job.stage = "decoding";
         },
       };
     }
-    if (job.stage === "decoding") {
-      return {
-        name: `refine #${id} decode`, kind: "refine", job,
-        run: async () => {
-          this.store.update(id, { rstage: "decoding" });
-          const { img, w, h } = await this.decode(job.x);
-          const raw = toUnit(img);
-          const blob = await imageDataToBlob(unitToImageData(raw, w, h), "image/jpeg", 0.95);
-          if (job.cancelled) return;
-          const noSr = this.srFailed || !this.manifest.files[SR_FILE];
-          this.store.update(id, { hq: URL.createObjectURL(blob), raw, rw: w, rh: h, rstage: noSr ? "unavailable" : "sr", rmsg: noSr ? "super-resolution model unavailable" : undefined });
-          job.comp = new SrCompositor(raw, w, h);
-          this.store.update(id, { rtiles: job.comp.tiles.length, rtile: 0 });
-          job.stage = "sr";
-          if (noSr) this.refineJob = null;
-        },
-      };
-    }
-    // super-resolution
-    if (this.srFailed || !this.manifest.files[SR_FILE]) {
-      this.store.update(id, { rstage: "unavailable", rmsg: "super-resolution model unavailable" });
-      this.refineJob = null;
-      return null;
-    }
-    const it = this.store.items[id];
-    if (!this.loaded.sr) {
-      this.store.update(id, { rstage: "sr", rmsg: "preparing super-resolution…" });
-      if (this.bytes.sr) return { name: "compiling SR", kind: "compile", key: "sr", run: async () => { await this.compileModel("sr"); } };
-      void this.download("sr").catch(() => {});
-      return null;
-    }
-    if (!job.comp) {
-      if (!it || !it.raw || !it.rw || !it.rh) { // nothing to upscale yet → (re)do the 8-step image
-        if (it) Object.assign(job, this.sampler(it, HQ_STEPS));
-        job.stage = "sampling";
-        return null;
-      }
-      job.comp = new SrCompositor(it.raw, it.rw, it.rh);
-    }
-    const comp = job.comp;
+    // decode → the 8-step image is final (lossless PNG: the file the user saves)
     return {
-      name: `refine #${id} SR tile ${job.ti + 1}/${comp.tiles.length}`, kind: "refine", job,
+      name: `refine #${id} decode`, kind: "refine", job,
       run: async () => {
-        const sr = this.loaded.sr!;
-        const tile = comp.tiles[job.ti];
-        const out = await this.pipe.runSingle(sr, comp.extract(tile), [1, SR_TILE, SR_TILE, 3]);
-        if (sr.backend === "webgpu") assertAlive(out, "Real-ESRGAN tile", sr.precision);
-        for (let i = 0; i < out.length; i += 97) if (!Number.isFinite(out[i])) throw new Error("Real-ESRGAN: NaN/Inf output");
-        comp.add(out, tile);
-        job.ti++;
-        this.store.update(id, { rstage: "sr", rtile: job.ti, rtiles: comp.tiles.length, rmsg: undefined });
-        if (job.ti >= comp.tiles.length) {
-          const blob = await imageDataToBlob(comp.toImageData(), "image/png");
-          if (!job.cancelled) {
-            this.store.update(id, { sr: URL.createObjectURL(blob), srBlob: blob, raw: undefined, rstage: "done" });
-            this.say(`#${id}: ${comp.outW}×${comp.outH} super-resolved`);
-          }
-          if (this.refineJob === job) this.refineJob = null;
-        }
+        if (job.cancelled || this.store !== store) return;
+        store.update(id, { rstage: "decoding" });
+        const { img, w, h } = await this.decode(job.x);
+        const blob = await imageDataToBlob(unitToImageData(toUnit(img), w, h), "image/png");
+        if (job.cancelled || this.store !== store) return;
+        store.update(id, { hq: URL.createObjectURL(blob), hqBlob: blob, rw: w, rh: h, rstage: "done", rmsg: undefined });
+        if (this.refineJob === job) this.refineJob = null;
       },
     };
   }
@@ -500,9 +442,9 @@ export class FeedEngine {
       for (const k of Object.keys(this.st.models) as Key[]) this.setModel(k, { state: "idle", loaded: 0 });
       const reset = (s: Sampler, steps: number, it: FeedItem) => { Object.assign(s, this.sampler(it, steps)); };
       for (const j of this.jobs.values()) { reset(j, FEED_STEPS, j.item); this.store.update(j.item.id, { state: "queued", step: 0 }); }
-      if (this.refineJob) { const it = this.store.items[this.refineJob.id]; reset(this.refineJob, HQ_STEPS, it); this.refineJob.stage = "sampling"; this.refineJob.comp = undefined; this.refineJob.ti = 0; this.store.update(it.id, { hq: undefined, raw: undefined, rstage: "wait-model" }); }
+      if (this.refineJob) { const it = this.store.items[this.refineJob.id]; reset(this.refineJob, HQ_STEPS, it); this.refineJob.stage = "sampling"; this.store.update(it.id, { hq: undefined, hqBlob: undefined, rstage: "wait-model" }); }
       this.emit(true);
-      void this.download("sr").catch(() => {}); void this.download("hq").catch(() => {});
+      void this.download("hq").catch(() => {});
       return;
     }
 
@@ -515,28 +457,13 @@ export class FeedEngine {
     }
     if (atom.kind === "refine" && j) {
       const rj = j as RefineJob;
-      const sr = rj.stage === "sr";
-      if (sr && this.loaded.sr?.backend === "webgpu" && !rj.srOnWasm) {
-        // SR failed on WebGPU → retry the tiles on Wasm
-        this.say("SR failed on WebGPU → retrying on Wasm");
-        rj.srOnWasm = true; this.srWantWasm = true;
-        this.freeModel("sr"); delete this.loaded.sr; this.setModel("sr", { state: "idle" });
-        void this.download("sr").catch(() => {});
-        rj.ti = 0; rj.comp = undefined; rj.stage = "decoding";
-        // decoding again is the cheap way to rebuild the compositor from the item's raw image
-        const it = this.store.items[rj.id];
-        if (it?.raw && it.rw && it.rh) { rj.stage = "sr"; rj.comp = new SrCompositor(it.raw, it.rw, it.rh); }
-        return;
-      }
-      if (sr) { this.srFailed = true; this.store.update(rj.id, { rstage: "unavailable", rmsg: `super-resolution failed: ${msg}` }); }
-      else this.store.update(rj.id, { rstage: "error", rmsg: msg });
+      this.store.update(rj.id, { rstage: "error", rmsg: msg });
       if (this.refineJob === rj) this.refineJob = null;
       return;
     }
     if (atom.kind === "compile" && atom.key) {
       const k = atom.key;
       this.setModel(k, { state: "error", note: msg }, true);
-      if (k === "sr") { this.srFailed = true; return; }
       if (k === "hq" && this.st.hqKind === "cfg8") { this.say("8-step cfg8 model failed → using cfg4 for 8 steps"); this.setHqKind("cfg4"); return; }
     }
     if (atom.kind === "core") {

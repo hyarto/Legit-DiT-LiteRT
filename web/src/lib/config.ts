@@ -89,10 +89,6 @@ export const FEED_STEPS = 4;
 export type HqKind = "cfg8" | "cfg4";
 export const HQ_STEPS = 8;
 export const HQ_FILES: Record<HqKind, string> = { cfg8: DIT_FILE.original, cfg4: FEED_DIT_FILE };
-/** Real-ESRGAN x4v3, fixed 128x128 tile -> 512x512 (fp16 weights). */
-export const SR_FILE = "realesr-general-x4v3-t128-fp16.tflite";
-export const SR_TILE = 128;
-export const SR_SCALE = 4;
 /** How many whole screens below the current one are pre-generated (WebGPU; Wasm is ~100x slower, so 1 there). */
 export const PREFETCH_SCREENS = 5;
 export const PREFETCH_SCREENS_WASM = 1;

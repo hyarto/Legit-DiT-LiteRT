@@ -62,16 +62,16 @@ await page.waitForTimeout(1500);
 await shot("viewer-0-preview.png");
 let lastV = "";
 while (Date.now() - t0 < timeout) {
-  const v = await page.evaluate((id) => { const it = window.__feed.store.items[id]; return { r: it.rstage, step: it.rstep, tile: it.rtile + "/" + it.rtiles, hq: !!it.hq, sr: !!it.sr, msg: it.rmsg, quality: it.sr ? 3 : it.hq ? 2 : 1 }; }, id);
+  const v = await page.evaluate((id) => { const it = window.__feed.store.items[id]; return { r: it.rstage, step: it.rstep, hq: !!it.hq, msg: it.rmsg, quality: it.hq ? 2 : 1 }; }, id);
   const line = JSON.stringify(v);
   if (line !== lastV) { console.log(el(), "refine", line); lastV = line; }
   if (v.hq && !globalThis.__shotHq) { globalThis.__shotHq = 1; await page.waitForTimeout(900); await shot("viewer-1-8step.png"); }
-  if (v.r === "done" || v.r === "unavailable" || v.r === "error") break;
+  if (v.r === "done" || v.r === "error") break;
   await page.waitForTimeout(2000);
 }
 await page.waitForTimeout(1200);
 await shot("viewer-2-final.png");
-const fin = await page.evaluate((id) => { const it = window.__feed.store.items[id]; return { sr: it.sr ? it.srBlob.size : 0, rstage: it.rstage, msg: it.rmsg }; }, id);
+const fin = await page.evaluate((id) => { const it = window.__feed.store.items[id]; return { hq: it.hqBlob ? it.hqBlob.size : 0, hasSr: "sr" in it && !!it.sr, rstage: it.rstage, msg: it.rmsg }; }, id);
 console.log(el(), "final", JSON.stringify(fin));
 await browser.close();
-process.exit(fin.sr ? 0 : 4);
+process.exit(fin.hq && !fin.hasSr ? 0 : 4);

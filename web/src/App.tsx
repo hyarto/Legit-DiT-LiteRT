@@ -153,7 +153,7 @@ export default function App() {
           </nav>
         </div>
         <p className={`mt-1 text-xs text-zinc-400 sm:text-sm ${mode === "feed" ? "hidden sm:block" : "line-clamp-2 sm:line-clamp-none"}`}>{mode === "feed"
-          ? "Endless feed: 4-step distilled previews, opened images re-generated in 8 steps and upscaled ×4 – all in your browser."
+          ? "Endless feed: 4-step distilled previews, tap an image to re-generate it in 8 steps – all in your browser, installable and usable offline."
           : "8-step CFG-distilled DiT + TAEF2 / FLUX.2 VAE decoder, running fully in your browser. Weights stream from the GitHub pre-release."}</p>
       </header>
       {settingsOpen && (

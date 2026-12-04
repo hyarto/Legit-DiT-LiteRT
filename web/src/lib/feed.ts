@@ -2,7 +2,7 @@ import { PRESETS, randomLabels, sanitize, type Labels, type Vocab } from "./attr
 
 // ------------------------------------------------------------------ items
 export type ItemState = "queued" | "sampling" | "decoding" | "ready" | "error";
-export type RefineStage = "idle" | "wait-model" | "sampling" | "decoding" | "sr" | "done" | "unavailable" | "error";
+export type RefineStage = "idle" | "wait-model" | "sampling" | "decoding" | "done" | "error";
 
 export interface FeedItem {
   id: number;
@@ -18,25 +18,20 @@ export interface FeedItem {
   readyAt?: number;
   /** step-4 preview (cfg4 + TAEF2), object URL */
   fast?: string;
-  /** step-8 image (object URL) */
+  /** step-8 image (object URL) – the final image; there is no super-resolution stage */
   hq?: string;
-  /** ×4 super-resolved PNG */
-  sr?: string;
-  srBlob?: Blob;
-  /** float RGB [0,1] of the 8-step image, kept only until super-resolution has finished */
-  raw?: Float32Array;
+  /** the lossless PNG behind `hq` (what "Save" writes) */
+  hqBlob?: Blob;
   rw?: number;
   rh?: number;
   rstage: RefineStage;
   rstep: number;
-  rtile: number;
-  rtiles: number;
   rmsg?: string;
 }
 
-/** 0 = none, 1 = 4-step preview, 2 = 8-step, 3 = ×4 super-resolved */
-export const quality = (it: FeedItem) => (it.sr ? 3 : it.hq ? 2 : it.fast ? 1 : 0);
-export const bestUrl = (it: FeedItem) => it.sr ?? it.hq ?? it.fast;
+/** 0 = none, 1 = 4-step preview, 2 = 8-step (final) */
+export const quality = (it: FeedItem) => (it.hq ? 2 : it.fast ? 1 : 0);
+export const bestUrl = (it: FeedItem) => it.hq ?? it.fast;
 
 export type ThemeId = "mix" | number;
 export const THEMES: { id: ThemeId; name: string }[] = [
@@ -82,7 +77,7 @@ export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: T
   const title = [color, labels.global.outfit, labels.global.style].filter(Boolean).map(pretty).join(" · ") || "outfit";
   return {
     id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48",
-    state: "queued", step: 0, rstage: "idle", rstep: 0, rtile: 0, rtiles: 0,
+    state: "queued", step: 0, rstage: "idle", rstep: 0,
   };
 }
 
@@ -100,6 +95,13 @@ export class FeedStore {
   append(n: number) {
     for (let i = 0; i < n; i++) this.items.push(makeItem(this.vocab, this.feedSeed, this.items.length, this.theme));
     this.emit();
+  }
+  /** Release the object URLs of every picture (the batch is being replaced). */
+  revoke() {
+    for (const it of this.items) {
+      for (const u of [it.fast, it.hq]) if (u) URL.revokeObjectURL(u);
+      it.fast = it.hq = it.hqBlob = undefined;
+    }
   }
   update(id: number, patch: Partial<FeedItem>) {
     const it = this.items[id];
