@@ -77,7 +77,7 @@ export function gaussianNoise(n: number, seed: number): Float32Array {
 }
 
 /** A WebGPU shader that failed to compile does not throw – the model just returns zeros / a constant. Catch that. */
-function assertAlive(a: Float32Array, what: string, precision: string) {
+export function assertAlive(a: Float32Array, what: string, precision: string) {
   let mn = Infinity, mx = -Infinity;
   for (let i = 0; i < a.length; i++) { const v = a[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
   if (mx === mn) throw new Error(`${what}: output is constant (${mn}) – all zeros / WebGPU shaders probably failed to compile (${precision})`);
@@ -123,7 +123,7 @@ export async function webgpuUsable(): Promise<{ ok: boolean; reason?: string; f1
   }
 }
 
-interface Loaded { kind?: DecoderKind; model: CompiledModel; backend: Backend; precision: string; full: boolean; inputs: string[]; outputs: string[] }
+export interface Loaded { kind?: DecoderKind; model: CompiledModel; backend: Backend; precision: string; full: boolean; inputs: string[]; outputs: string[] }
 
 export const defaultLowMemory = () => ((navigator as any).deviceMemory ?? 4) < 8;
 
@@ -136,7 +136,7 @@ export class Pipeline {
 
   constructor(public manifest: Manifest, public vocab: Vocab) {}
 
-  private async compile(bytes: Uint8Array, choice: BackendChoice, label: string): Promise<Loaded> {
+  async compile(bytes: Uint8Array, choice: BackendChoice, label: string): Promise<Loaded> {
     await ensureRuntime();
     const order: Backend[] = choice === "wasm" ? ["wasm"] : choice === "webgpu" ? ["webgpu"] : (await webgpuUsable()).ok ? ["webgpu", "wasm"] : ["wasm"];
     let lastErr: unknown;
@@ -213,15 +213,34 @@ export class Pipeline {
     }
   }
 
+  /** Run a single-input model (e.g. the Real-ESRGAN tile model) – the input name does not matter. */
+  async runSingle(l: Loaded, data: Float32Array, shape: number[]): Promise<Float32Array> {
+    const t = new Tensor(data, shape);
+    let outs: Record<string, Tensor> | undefined;
+    try {
+      outs = (await l.model.run({ [l.inputs[0]]: t })) as Record<string, Tensor>;
+      const first = outs[l.outputs[0]] ?? Object.values(outs)[0];
+      return new Float32Array(await first.data() as Float32Array);
+    } finally {
+      t.delete();
+      if (outs) for (const o of Object.values(outs)) o.delete();
+    }
+  }
+
+  /** `precision: "fp16"` on an adapter without `shader-f16` silently yields garbage → settle on fp32 there. */
+  async settlePrecision(choice: BackendChoice): Promise<void> {
+    if (this.precision === "fp16" && choice !== "wasm") {
+      const g = await webgpuUsable();
+      if (g.ok && !g.f16) { this.precision = "fp32"; this.log("adapter has no shader-f16 → using fp32 GPU precision"); }
+    }
+  }
+
   async generate(o: GenerateOptions): Promise<GenerateResult> {
     const choice = o.choice ?? "auto";
     const low = o.lowMemory ?? defaultLowMemory();
     // LiteRT.js emits `f16` WGSL for precision "fp16" even when the adapter lacks `shader-f16`; the shaders are then
     // invalid and the GPU silently returns zeros.  Never request fp16 on such adapters.
-    if (this.precision === "fp16" && choice !== "wasm") {
-      const g = await webgpuUsable();
-      if (g.ok && !g.f16) { this.precision = "fp32"; this.log("adapter has no shader-f16 → using fp32 GPU precision"); }
-    }
+    await this.settlePrecision(choice);
     const kind = this.resolveDecoder(o.decoder);
     // TAEF2 is only ~6 MB, so it can stay resident next to the DiT even in low-memory mode
     const keepDec = !low || kind === "taef2";
