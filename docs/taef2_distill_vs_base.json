@@ -1,0 +1,108 @@
+{
+ "n": 16,
+ "steps": 8,
+ "dit": "legit-dit-original-cfg8.tflite",
+ "mean": {
+  "base_vs_flux_vae": 31.2920024394989,
+  "distill_vs_flux_vae": 34.302401185035706,
+  "gain_db": 3.010398745536804
+ },
+ "per_latent": [
+  {
+   "seed": 1178406769,
+   "base_vs_flux_vae": 32.75078201293945,
+   "distill_vs_flux_vae": 35.23992156982422,
+   "gain_db": 2.4891395568847656
+  },
+  {
+   "seed": 1617523540,
+   "base_vs_flux_vae": 31.446611404418945,
+   "distill_vs_flux_vae": 34.021339416503906,
+   "gain_db": 2.574728012084961
+  },
+  {
+   "seed": 1100691556,
+   "base_vs_flux_vae": 32.900718688964844,
+   "distill_vs_flux_vae": 36.28944396972656,
+   "gain_db": 3.3887252807617188
+  },
+  {
+   "seed": 1770410760,
+   "base_vs_flux_vae": 28.267107009887695,
+   "distill_vs_flux_vae": 30.924983978271484,
+   "gain_db": 2.657876968383789
+  },
+  {
+   "seed": 1962547500,
+   "base_vs_flux_vae": 28.871822357177734,
+   "distill_vs_flux_vae": 31.581775665283203,
+   "gain_db": 2.7099533081054688
+  },
+  {
+   "seed": 421635059,
+   "base_vs_flux_vae": 32.231170654296875,
+   "distill_vs_flux_vae": 35.34415817260742,
+   "gain_db": 3.112987518310547
+  },
+  {
+   "seed": 644925586,
+   "base_vs_flux_vae": 27.596960067749023,
+   "distill_vs_flux_vae": 30.094926834106445,
+   "gain_db": 2.497966766357422
+  },
+  {
+   "seed": 1901232270,
+   "base_vs_flux_vae": 34.758338928222656,
+   "distill_vs_flux_vae": 38.58842086791992,
+   "gain_db": 3.8300819396972656
+  },
+  {
+   "seed": 586744004,
+   "base_vs_flux_vae": 30.81019401550293,
+   "distill_vs_flux_vae": 34.211097717285156,
+   "gain_db": 3.4009037017822266
+  },
+  {
+   "seed": 997323653,
+   "base_vs_flux_vae": 30.33794403076172,
+   "distill_vs_flux_vae": 33.140838623046875,
+   "gain_db": 2.8028945922851562
+  },
+  {
+   "seed": 1035012748,
+   "base_vs_flux_vae": 35.36442565917969,
+   "distill_vs_flux_vae": 39.150672912597656,
+   "gain_db": 3.7862472534179688
+  },
+  {
+   "seed": 590614041,
+   "base_vs_flux_vae": 33.1092643737793,
+   "distill_vs_flux_vae": 36.39654541015625,
+   "gain_db": 3.287281036376953
+  },
+  {
+   "seed": 1258037583,
+   "base_vs_flux_vae": 28.43866729736328,
+   "distill_vs_flux_vae": 31.093843460083008,
+   "gain_db": 2.6551761627197266
+  },
+  {
+   "seed": 693008688,
+   "base_vs_flux_vae": 27.174413681030273,
+   "distill_vs_flux_vae": 29.868154525756836,
+   "gain_db": 2.6937408447265625
+  },
+  {
+   "seed": 260340307,
+   "base_vs_flux_vae": 31.878049850463867,
+   "distill_vs_flux_vae": 34.8029899597168,
+   "gain_db": 2.9249401092529297
+  },
+  {
+   "seed": 131771304,
+   "base_vs_flux_vae": 34.73556900024414,
+   "distill_vs_flux_vae": 38.08930587768555,
+   "gain_db": 3.3537368774414062
+  }
+ ]
+}

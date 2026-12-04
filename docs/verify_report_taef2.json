@@ -1,0 +1,203 @@
+{
+ "decoder_torch_vs_taesd": {
+  "max_abs": 1.2814998626708984e-06,
+  "mean_abs": 1.081268976577121e-07,
+  "rel_l2": 5.012419872687726e-07,
+  "ref_absmean": 0.23598956308840704
+ },
+ "encoder_torch_vs_taesd": {
+  "max_abs": 1.430511474609375e-06,
+  "mean_abs": 2.1697217191642806e-07,
+  "rel_l2": 4.2036401685596856e-07,
+  "ref_absmean": 0.5356162032130333
+ },
+ "decoder_tflite_vs_taesd": {
+  "max_abs": 3.6135315895080566e-06,
+  "mean_abs": 2.405915465344383e-07,
+  "rel_l2": 1.112837121579428e-06,
+  "ref_absmean": 0.23598956308840704
+ },
+ "encoder_tflite_vs_taesd": {
+  "max_abs": 3.4570693969726562e-06,
+  "mean_abs": 6.695069054871881e-07,
+  "rel_l2": 1.263953998379908e-06,
+  "ref_absmean": 0.5356162032130333
+ },
+ "decoder_fp16_sim": {
+  "max_abs": 0.004502654075622559,
+  "mean_abs": 0.00031371995264859755,
+  "rel_l2": 0.001415158446599844,
+  "ref_absmean": 0.23598956308840704,
+  "finite": true,
+  "note": "pixels live in [-1,1]; 1 LSB of 8-bit is 0.0078"
+ },
+ "encoder_fp16_sim": {
+  "max_abs": 0.004140675067901611,
+  "mean_abs": 0.0007965824582209245,
+  "rel_l2": 0.0015035415777358656,
+  "ref_absmean": 0.5356162032130333,
+  "finite": true
+ },
+ "distill_vs_base": {
+  "n_latents": 16,
+  "mean_psnr_db": {
+   "base_vs_flux_vae": 31.2920024394989,
+   "distill_vs_flux_vae": 34.302401185035706
+  },
+  "per_latent": [
+   {
+    "base_vs_flux_vae": 32.75078201293945,
+    "distill_vs_flux_vae": 35.23992156982422
+   },
+   {
+    "base_vs_flux_vae": 31.446611404418945,
+    "distill_vs_flux_vae": 34.021339416503906
+   },
+   {
+    "base_vs_flux_vae": 32.900718688964844,
+    "distill_vs_flux_vae": 36.28944396972656
+   },
+   {
+    "base_vs_flux_vae": 28.267107009887695,
+    "distill_vs_flux_vae": 30.924983978271484
+   },
+   {
+    "base_vs_flux_vae": 28.871822357177734,
+    "distill_vs_flux_vae": 31.581775665283203
+   },
+   {
+    "base_vs_flux_vae": 32.231170654296875,
+    "distill_vs_flux_vae": 35.34415817260742
+   },
+   {
+    "base_vs_flux_vae": 27.596960067749023,
+    "distill_vs_flux_vae": 30.094926834106445
+   },
+   {
+    "base_vs_flux_vae": 34.758338928222656,
+    "distill_vs_flux_vae": 38.58842086791992
+   },
+   {
+    "base_vs_flux_vae": 30.81019401550293,
+    "distill_vs_flux_vae": 34.211097717285156
+   },
+   {
+    "base_vs_flux_vae": 30.33794403076172,
+    "distill_vs_flux_vae": 33.140838623046875
+   },
+   {
+    "base_vs_flux_vae": 35.36442565917969,
+    "distill_vs_flux_vae": 39.150672912597656
+   },
+   {
+    "base_vs_flux_vae": 33.1092643737793,
+    "distill_vs_flux_vae": 36.39654541015625
+   },
+   {
+    "base_vs_flux_vae": 28.43866729736328,
+    "distill_vs_flux_vae": 31.093843460083008
+   },
+   {
+    "base_vs_flux_vae": 27.174413681030273,
+    "distill_vs_flux_vae": 29.868154525756836
+   },
+   {
+    "base_vs_flux_vae": 31.878049850463867,
+    "distill_vs_flux_vae": 34.8029899597168
+   },
+   {
+    "base_vs_flux_vae": 34.73556900024414,
+    "distill_vs_flux_vae": 38.08930587768555
+   }
+  ],
+  "note": "PSNR (dB, 8-bit scale) of each TAEF2 decoder against the FLUX.2 VAE decoder, same DiT latent"
+ },
+ "taef2_variant": "distill",
+ "audit-legit-taef2-decoder": {
+  "path": "../dist_check/legit-taef2-decoder.tflite",
+  "num_ops": 92,
+  "op_histogram": {
+   "CONV_2D": 47,
+   "ADD": 16,
+   "MUL": 13,
+   "MEAN": 6,
+   "SUB": 3,
+   "RSQRT": 3,
+   "RESIZE_NEAREST_NEIGHBOR": 3,
+   "TANH": 1
+  },
+  "ops_to_check": {},
+  "rank_gt4": [],
+  "n_rank_gt4": 0,
+  "wide_dtype": [],
+  "dynamic_shape": [],
+  "inputs": [
+   [
+    "serving_default_latent",
+    [
+     "1",
+     "36",
+     "24",
+     "32"
+    ],
+    "float32"
+   ]
+  ],
+  "outputs": [
+   [
+    "serving_default_output_0_output",
+    [
+     "1",
+     "288",
+     "192",
+     "3"
+    ],
+    "float32"
+   ]
+  ],
+  "tensor_mb": 173.6
+ },
+ "audit-legit-taef2-encoder": {
+  "path": "../dist_check/legit-taef2-encoder.tflite",
+  "num_ops": 92,
+  "op_histogram": {
+   "CONV_2D": 47,
+   "ADD": 17,
+   "MUL": 13,
+   "MEAN": 6,
+   "PAD": 3,
+   "SUB": 3,
+   "RSQRT": 3
+  },
+  "ops_to_check": {},
+  "rank_gt4": [],
+  "n_rank_gt4": 0,
+  "wide_dtype": [],
+  "dynamic_shape": [],
+  "inputs": [
+   [
+    "serving_default_image",
+    [
+     "1",
+     "288",
+     "192",
+     "3"
+    ],
+    "float32"
+   ]
+  ],
+  "outputs": [
+   [
+    "serving_default_output_0_output",
+    [
+     "1",
+     "36",
+     "24",
+     "32"
+    ],
+    "float32"
+   ]
+  ],
+  "tensor_mb": 175.2
+ }
+}
