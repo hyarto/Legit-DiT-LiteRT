@@ -21,6 +21,9 @@ const ALLOWED = new Set([
   "verify_report_taef2.json",
   "legit-dit-original-cfg8.tflite",
   "legit-dit-maskrefine-cfg8.tflite",
+  "legit-dit-original-cfg4.tflite", // 4-step distilled student (endless feed)
+  "realesr-general-x4v3-t128-fp16.tflite", // Real-ESRGAN x4v3 super-resolution (viewer)
+  "verify_report_original-cfg4.json",
   "legit-vae-decoder.tflite",
   "legit-vae-encoder.tflite",
   "legit-taef2-decoder.tflite",
