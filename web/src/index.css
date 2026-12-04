@@ -9,6 +9,8 @@ body {
   overscroll-behavior-y: none; -webkit-tap-highlight-color: transparent;
 }
 button, a, select, input { touch-action: manipulation; }
+/* viewport-fit=cover: keep content clear of the notch / rounded corners in landscape (fixed overlays handle their own insets) */
+body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 
 /* the 2:3 picture in the feed viewer: on phones it leaves room for the bottom bar, on desktop for the side panel */
 .viewer-img { height: min(calc(100dvh - 24px - 72px - env(safe-area-inset-bottom) - env(safe-area-inset-top)), calc((100vw - 24px) * 1.5)); }

@@ -1,5 +1,8 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { cachedNames, clearWeightCache, deleteWeight, loadWeights, type Manifest } from "../lib/assets";
+import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
+import { ensureRuntime } from "../lib/pipeline";
+import { getPwa, promptInstall, refreshStorage, requestPersist, subscribePwa } from "../lib/pwa";
 import {
   MIRRORS, getActiveSource, getSettings, normalizeMirror, setSettings, subscribeSource, testMirrors,
   type MirrorResult, type SourceMode,
@@ -96,6 +99,131 @@ export function SourceSettings() {
       <p className="mt-3 text-[11px] text-zinc-500">
         Last used: <span className="text-zinc-300">{active ?? "—"}</span>. Every file is checked against the sha256 in <code>manifest.json</code>, so a mirror can never hand you a corrupted or stale model; if one fails the next source is tried automatically.
       </p>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ app & offline
+const MODEL_ROWS: { file: string; title: string; note: string }[] = [
+  { file: FEED_DIT_FILE, title: "Feed model (cfg4)", note: "endless feed + its 8-step refine" },
+  { file: DECODER_FILES.taef2, title: "TAEF2 decoder", note: "tiny latent → image decoder (feed + Studio)" },
+  { file: DIT_FILE.original, title: "Studio · Original cfg8", note: "best 8-step quality" },
+  { file: DIT_FILE.maskrefine, title: "Studio · Mask-refine cfg8", note: "pose-silhouette guidance" },
+  { file: DECODER_FILES.vae, title: "FLUX.2 VAE decoder", note: "sharpest decoder (Studio)" },
+];
+const fmtMb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
+
+export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
+  const pwa = useSyncExternalStore(subscribePwa, getPwa);
+  const [saved, setSaved] = useState<Set<string>>(new Set());
+  const [prog, setProg] = useState<Record<string, { loaded: number; total: number; phase: string }>>({});
+  const [running, setRunning] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const rows = manifest ? MODEL_ROWS.filter((r) => manifest.files[r.file]) : [];
+  const refresh = useCallback(async () => {
+    if (manifest) setSaved(await cachedNames(manifest, MODEL_ROWS.map((r) => r.file)));
+    void refreshStorage();
+  }, [manifest]);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const save = async (files: string[]) => {
+    if (!manifest || running) return;
+    setErr(null);
+    void requestPersist();
+    try {
+      setRunning("runtime");
+      await ensureRuntime().catch(() => {}); // pulls the Wasm runtime through the service worker cache
+      for (const f of files) {
+        if (saved.has(f)) continue;
+        setRunning(f);
+        await loadWeights(f, manifest.files[f], (i) => setProg((p) => ({ ...p, [f]: { loaded: i.loaded, total: i.total, phase: i.phase } })));
+        setSaved((x) => new Set(x).add(f));
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunning(null);
+      void refresh();
+    }
+  };
+  const remove = async (f: string) => {
+    if (!manifest) return;
+    await deleteWeight(manifest, f);
+    setSaved((x) => { const n = new Set(x); n.delete(f); return n; });
+    void refresh();
+  };
+  const clearAll = async () => {
+    await clearWeightCache();
+    setSaved(new Set());
+    void refresh();
+  };
+
+  const essentials = [FEED_DIT_FILE, DECODER_FILES.taef2].filter((f) => manifest?.files[f]);
+  const essentialsMissing = essentials.filter((f) => !saved.has(f));
+  const essentialsBytes = essentialsMissing.reduce((a, f) => a + (manifest?.files[f]?.bytes ?? 0), 0);
+  const pct = (f: string) => { const p = prog[f]; return p && p.total ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0; };
+
+  return (
+    <section>
+      <h3 className="label !mb-2">App &amp; offline</h3>
+
+      <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-sm">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-medium text-white">{pwa.installed ? "Installed app ✓" : "Install as an app"}</div>
+            <div className="mt-0.5 text-[11px] text-zinc-400">
+              {pwa.installed ? "Running standalone – models you saved below work without a network."
+                : pwa.canInstall ? "Own window / home-screen icon, and it starts offline."
+                : pwa.iosHint ? <>On iPhone / iPad: <b className="text-zinc-200">Share ⬆ → Add to Home Screen</b>.</>
+                : "Use your browser's menu (Install app / Add to Home Screen) – the button appears here when the browser offers it."}
+            </div>
+          </div>
+          {pwa.canInstall && <button className="chip shrink-0 !py-1.5 text-sm" onClick={() => void promptInstall()}>Install</button>}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-zinc-400">
+          <span><span className={`mr-1 inline-block h-2 w-2 rounded-full ${pwa.offlineReady ? "bg-emerald-400" : "bg-zinc-600"}`} />{pwa.swSupported ? (pwa.offlineReady ? "app shell cached" : "app shell not cached yet (reload once online)") : "no service worker support"}</span>
+          <span><span className={`mr-1 inline-block h-2 w-2 rounded-full ${pwa.online ? "bg-emerald-400" : "bg-amber-400"}`} />{pwa.online ? "online" : "offline"}</span>
+        </div>
+      </div>
+
+      <h4 className="label !mb-1.5 mt-4">Models saved on this device</h4>
+      {!manifest ? <p className="text-[11px] text-zinc-500">The model list has not loaded yet.</p> : (
+        <>
+          <button className="chip w-full !py-2 text-sm" disabled={!!running || essentialsMissing.length === 0} onClick={() => void save(essentials)}>
+            {essentialsMissing.length === 0 ? "✓ Feed essentials saved" : `⬇ Save feed essentials for offline (${fmtMb(essentialsBytes)})`}
+          </button>
+          <ul className="mt-2 space-y-1.5">
+            {rows.map((r) => {
+              const meta = manifest.files[r.file], isSaved = saved.has(r.file), isRun = running === r.file;
+              return (
+                <li key={r.file} className="rounded-xl border border-white/5 bg-black/20 p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-zinc-200">{isSaved ? "✓ " : ""}{r.title} <span className="font-normal text-zinc-500">· {fmtMb(meta.bytes)}</span></div>
+                      <div className="truncate text-[11px] text-zinc-500">{r.note}</div>
+                    </div>
+                    {isSaved
+                      ? <button className="chip shrink-0 !py-0.5 text-[11px]" disabled={!!running} onClick={() => void remove(r.file)}>Remove</button>
+                      : <button className="chip shrink-0 !py-0.5 text-[11px]" disabled={!!running} onClick={() => void save([r.file])}>{isRun ? `${pct(r.file)}%` : "Save"}</button>}
+                  </div>
+                  {isRun && <div className="mt-1.5 h-1 overflow-hidden rounded bg-white/10"><div className="h-full bg-fuchsia-400 transition-all" style={{ width: `${prog[r.file]?.phase === "verify" ? 100 : pct(r.file)}%` }} /></div>}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      {running === "runtime" && <p className="mt-2 text-[11px] text-zinc-400">Preparing the Wasm runtime…</p>}
+      {err && <p className="mt-2 break-words rounded-lg bg-red-500/10 p-2 text-[11px] text-red-300">{err}</p>}
+
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-zinc-500">
+        <span>{pwa.usage != null ? `Storage used: ${fmtMb(pwa.usage)}${pwa.quota ? ` of ${fmtMb(pwa.quota)}` : ""}` : "Storage: n/a"}</span>
+        {pwa.persisted === false && <button className="chip !py-0.5 text-[11px]" onClick={() => void requestPersist()}>Keep my models (persistent storage)</button>}
+        {pwa.persisted && <span className="text-emerald-300/80">persistent ✓</span>}
+        {saved.size > 0 && <button className="chip !py-0.5 text-[11px]" disabled={!!running} onClick={() => void clearAll()}>Clear saved models</button>}
+      </div>
+      <p className="mt-2 text-[11px] text-zinc-500">Models are downloaded once (sha256-verified, from the source chosen above) and kept in your browser's cache, so they are never fetched twice – and the installed app runs without any network.</p>
     </section>
   );
 }

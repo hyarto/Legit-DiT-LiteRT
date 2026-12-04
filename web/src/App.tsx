@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Feed } from "./components/Feed";
 import type { FeedItem } from "./lib/feed";
-import { fetchJson, clearWeightCache, type Manifest, type Progress } from "./lib/assets";
+import { clearWeightCache, fetchJson, getCachedJson, type Manifest, type Progress } from "./lib/assets";
 import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
 import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
-import { Sheet, SourceSettings } from "./components/Settings";
+import { OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
+import { applyUpdate, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
 import { getSettings } from "./lib/source";
 
 interface Dl { loaded: number; total: number; phase: string }
@@ -32,6 +33,7 @@ export default function App() {
   const [lowMemory, setLowMemory] = useState(() => (qp.has("lowmem") ? qp.get("lowmem") !== "0" : defaultLowMemory()));
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const pwa = useSyncExternalStore(subscribePwa, getPwa);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState("");
   const [step, setStep] = useState<[number, number] | null>(null);
@@ -47,14 +49,28 @@ export default function App() {
 
   useEffect(() => {
     (async () => {
-      try {
-        if (getSettings().mode !== "ghproxy") await probeAssetBase(); // ghproxy mode does not need the edge function
-        const [m, v] = await Promise.all([fetchJson<Manifest>("manifest.json"), fetchJson<Vocab>("attributes.json")]);
+      let started = false;
+      const start = (m: Manifest, v: Vocab) => {
+        if (started) return;
+        started = true;
         const p = new Pipeline(m, v); p.log = log; pipe.current = p;
         setManifest(m); setVocab(v);
         setLabels((l) => sanitize(v, l));
+      };
+      // Installed / returning visitors: the last good manifest is kept on the device.  If the network has not answered after
+      // 3 s (blocked host, flaky link) start from that copy; the network attempt carries on and refreshes the copy for next time.
+      const fallback = (async () => {
+        await new Promise((r) => setTimeout(r, getPwa().online ? 3000 : 0));
+        const [m, v] = await Promise.all([getCachedJson<Manifest>("manifest.json"), getCachedJson<Vocab>("attributes.json")]);
+        if (m && v) { log("using the manifest saved on this device"); start(m, v); }
+      })();
+      try {
+        if (getSettings().mode !== "ghproxy") await probeAssetBase(); // ghproxy mode does not need the edge function
+        const [m, v] = await Promise.all([fetchJson<Manifest>("manifest.json"), fetchJson<Vocab>("attributes.json")]);
+        start(m, v);
       } catch (e) {
-        setBootErr(e instanceof Error ? e.message : String(e));
+        await fallback;
+        if (!started) setBootErr(e instanceof Error ? e.message : String(e));
       }
     })();
     webgpuUsable().then((g) => { setGpu(g); if (g.ok && !g.f16) setPrecision("fp32"); });
@@ -107,10 +123,20 @@ export default function App() {
   const setField = (g: "global" | "local", f: string, val: string) =>
     setLabels((l) => { const n = { ...l[g] }; if (val) n[f] = val; else delete n[f]; return { ...l, [g]: n }; });
 
+  const urlFor = (m: "studio" | "feed") => (m === "feed" ? "#feed" : location.pathname + location.search);
   const switchMode = useCallback((m: "studio" | "feed") => {
     setMode(m);
     if (m === "feed") setFeedSeen(true);
-    history.replaceState(null, "", m === "feed" ? "#feed" : location.pathname + location.search);
+    history.replaceState(history.state, "", urlFor(m));
+  }, []);
+  // The URL follows the tab.  Closing the feed viewer pops a history entry asynchronously (back button / swipe / "Edit in Studio"),
+  // which can land on an entry whose URL belongs to the other tab – put it right again.
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  useEffect(() => {
+    const fix = (e: PopStateEvent) => { if (!e.state?.legitViewer) history.replaceState(null, "", urlFor(modeRef.current)); };
+    window.addEventListener("popstate", fix);
+    return () => window.removeEventListener("popstate", fix);
   }, []);
 
   const openInStudio = useCallback((it: FeedItem) => {
@@ -147,6 +173,8 @@ export default function App() {
                 </button>
               ))}
             </div>
+            {!pwa.online && <span className="chip whitespace-nowrap !border-amber-400/40 !bg-amber-400/10 !py-1 text-xs text-amber-200" title="No network – saved models still work">offline</span>}
+            {pwa.canInstall && !pwa.installed && <button className="chip whitespace-nowrap !py-1.5 text-xs" onClick={() => void promptInstall()} title="Install as an app">⤓ Install</button>}
             <a className="chip hidden sm:inline-block" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
             <a className="chip hidden sm:inline-block" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights</a>
             <button className="chip !px-2.5 !py-1.5 text-base leading-none" onClick={() => setSettingsOpen(true)} aria-label="Settings: download source and offline" title="Settings">⚙</button>
@@ -159,6 +187,7 @@ export default function App() {
       {settingsOpen && (
         <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
           <div className="space-y-5">
+            <OfflineSettings manifest={manifest} />
             <SourceSettings />
             <div className="flex gap-2 text-sm">
               <a className="chip flex-1 py-2 text-center" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
@@ -166,6 +195,13 @@ export default function App() {
             </div>
           </div>
         </Sheet>
+      )}
+
+      {pwa.updateReady && (
+        <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-[70] mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-fuchsia-400/40 bg-zinc-950/95 px-4 py-3 text-sm shadow-2xl backdrop-blur animate-[sheet_.22s_ease-out_both]" role="status">
+          <span className="min-w-0 flex-1 text-zinc-200">A new version is ready.</span>
+          <button className="chip chip-on !py-1.5" onClick={applyUpdate}>Reload</button>
+        </div>
       )}
 
       {feedSeen && manifest && vocab && pipe.current && (

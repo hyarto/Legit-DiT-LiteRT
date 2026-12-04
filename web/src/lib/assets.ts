@@ -49,6 +49,15 @@ export async function fetchJson<T>(name: string): Promise<T> {
   throw new Error(isOffline() ? `You are offline and ${name} has not been saved on this device yet.` : `Failed to fetch ${name}: ${lastErr instanceof Error ? lastErr.message : lastErr}`);
 }
 
+/** The last good copy of manifest.json / attributes.json saved on this device (null if there is none). */
+export async function getCachedJson<T>(name: string): Promise<T | null> {
+  try {
+    if (typeof caches === "undefined") return null;
+    const hit = await (await caches.open(META_CACHE)).match(META_PREFIX + name);
+    return hit ? ((await hit.json()) as T) : null;
+  } catch { return null; }
+}
+
 async function sha256Hex(buf: Uint8Array): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", buf as BufferSource);
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
