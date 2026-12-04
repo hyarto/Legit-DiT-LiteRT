@@ -13,3 +13,4 @@ body { background: #0a0a0f; color: #e4e4e7; font-family: ui-sans-serif, system-u
 
 @keyframes xfade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes sheet { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }

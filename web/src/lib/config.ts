@@ -19,27 +19,40 @@ const BASE_CANDIDATES = [
 ];
 
 export let ASSET_BASE: string = explicitBase ?? BASE_CANDIDATES[0];
+/** `true` once a base answered the probe (always true for an explicit `?assets=`); `false` when none did (blocked / offline). */
+export let ASSET_BASE_OK: boolean | null = explicitBase ? true : null;
+export const HAS_EXPLICIT_BASE = !!explicitBase;
+
+/** The GitHub pre-release the weights live in (used for the ghproxy mirrors; the edge function has its own copy). */
+export const GH_REPO = (import.meta.env.VITE_GH_REPO as string | undefined) ?? "hyarto/Legit-DiT-LiteRT";
+export const GH_TAG = (import.meta.env.VITE_GH_TAG as string | undefined) ?? "v0.1.0-pre";
 
 /**
  * Pick the asset base to use (skipped when given explicitly via `?assets=` / `VITE_ASSET_BASE`).  A static host answers
  * `/api/asset` with the SPA's index.html (not JSON), and an older deployment may not allow the newer files, so the first
  * pass wants a base that serves `manifest.json` *and* the feed model; the second pass settles for the manifest alone.
+ * Every request has a timeout so a blocked host cannot stall start-up (that is what the ghproxy option is for).
  */
 export async function probeAssetBase(): Promise<string> {
   if (explicitBase) return ASSET_BASE;
   const ok = async (b: string, file: string, head: boolean) => {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 6000);
     try {
-      const r = await fetch(`${b}${file}`, { method: head ? "HEAD" : "GET", cache: "no-cache" });
+      const r = await fetch(`${b}${file}`, { method: head ? "HEAD" : "GET", cache: "no-cache", signal: ac.signal });
       return r.ok && (head || /json/.test(r.headers.get("content-type") ?? ""));
-    } catch { return false; }
+    } catch { return false; } finally { clearTimeout(t); }
   };
+  if (typeof navigator !== "undefined" && navigator.onLine === false) { ASSET_BASE_OK = false; return ASSET_BASE; }
   for (const b of BASE_CANDIDATES)
-    if ((await ok(b, "manifest.json", false)) && (await ok(b, "legit-dit-original-cfg4.tflite", true))) { ASSET_BASE = b; return b; }
+    if ((await ok(b, "manifest.json", false)) && (await ok(b, "legit-dit-original-cfg4.tflite", true))) { ASSET_BASE = b; ASSET_BASE_OK = true; return b; }
   for (const b of BASE_CANDIDATES)
-    if (await ok(b, "manifest.json", false)) { ASSET_BASE = b; return b; }
+    if (await ok(b, "manifest.json", false)) { ASSET_BASE = b; ASSET_BASE_OK = true; return b; }
+  ASSET_BASE_OK = false;
   return ASSET_BASE;
 }
 
+/** URL of an asset on the edge-function base (`v` = sha prefix → immutable caching). */
 export const assetUrl = (name: string, version?: string) =>
   `${ASSET_BASE}${encodeURIComponent(name)}${version ? `${ASSET_BASE.includes("?") ? "&" : "?"}v=${version.slice(0, 12)}` : ""}`;
 

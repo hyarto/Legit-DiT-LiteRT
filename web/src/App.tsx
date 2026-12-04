@@ -6,6 +6,8 @@ import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Lab
 import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
+import { Sheet, SourceSettings } from "./components/Settings";
+import { getSettings } from "./lib/source";
 
 interface Dl { loaded: number; total: number; phase: string }
 const mb = (n: number) => (n / 1e6).toFixed(0);
@@ -29,6 +31,7 @@ export default function App() {
   const [hasMask, setHasMask] = useState(false);
   const [lowMemory, setLowMemory] = useState(() => (qp.has("lowmem") ? qp.get("lowmem") !== "0" : defaultLowMemory()));
 
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState("");
   const [step, setStep] = useState<[number, number] | null>(null);
@@ -45,7 +48,7 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        await probeAssetBase();
+        if (getSettings().mode !== "ghproxy") await probeAssetBase(); // ghproxy mode does not need the edge function
         const [m, v] = await Promise.all([fetchJson<Manifest>("manifest.json"), fetchJson<Vocab>("attributes.json")]);
         const p = new Pipeline(m, v); p.log = log; pipe.current = p;
         setManifest(m); setVocab(v);
@@ -131,27 +134,39 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,rgba(192,38,211,0.14),transparent_55%)]">
-      <header className={`mx-auto flex flex-wrap items-center justify-between gap-3 px-5 pt-6 pb-1 ${mode === "feed" ? "max-w-[1800px] sm:px-6" : "max-w-6xl"}`}>
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-white sm:text-2xl">
-            Legit-DiT <span className="text-fuchsia-400">· LiteRT</span> <span className="text-zinc-500 font-normal">web demo</span>
+      <header className={`mx-auto px-3 pb-1 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5 sm:pt-6 ${mode === "feed" ? "max-w-[1800px] sm:px-6" : "max-w-6xl"}`}>
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="min-w-0 truncate text-lg font-semibold tracking-tight text-white sm:text-2xl">
+            Legit-DiT <span className="text-fuchsia-400">· LiteRT</span> <span className="hidden font-normal text-zinc-500 sm:inline">web demo</span>
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">{mode === "feed"
-            ? "Endless feed: 4-step distilled previews, opened images re-generated in 8 steps and upscaled ×4 – all in your browser."
-            : "8-step CFG-distilled DiT + TAEF2 / FLUX.2 VAE decoder, running fully in your browser. Weights stream from the GitHub pre-release."}</p>
+          <nav className="flex shrink-0 items-center gap-1.5 text-sm sm:gap-2">
+            <div className="flex rounded-full border border-white/10 bg-white/5 p-0.5">
+              {(["studio", "feed"] as const).map((m) => (
+                <button key={m} onClick={() => switchMode(m)} className={`whitespace-nowrap rounded-full px-3 py-1.5 transition sm:px-3.5 sm:py-1 ${mode === m ? "bg-fuchsia-500/80 text-white" : "text-zinc-300 hover:text-white"}`}>
+                  {m === "studio" ? "Studio" : <><span className="sm:hidden">Feed</span><span className="hidden sm:inline">Endless feed</span></>}
+                </button>
+              ))}
+            </div>
+            <a className="chip hidden sm:inline-block" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
+            <a className="chip hidden sm:inline-block" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights</a>
+            <button className="chip !px-2.5 !py-1.5 text-base leading-none" onClick={() => setSettingsOpen(true)} aria-label="Settings: download source and offline" title="Settings">⚙</button>
+          </nav>
         </div>
-        <nav className="flex items-center gap-2 text-sm">
-          <div className="flex rounded-full border border-white/10 bg-white/5 p-0.5">
-            {(["studio", "feed"] as const).map((m) => (
-              <button key={m} onClick={() => switchMode(m)} className={`rounded-full px-3.5 py-1 transition ${mode === m ? "bg-fuchsia-500/80 text-white" : "text-zinc-300 hover:text-white"}`}>
-                {m === "studio" ? "Studio" : "Endless feed"}
-              </button>
-            ))}
-          </div>
-          <a className="chip" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
-          <a className="chip" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights</a>
-        </nav>
+        <p className={`mt-1 text-xs text-zinc-400 sm:text-sm ${mode === "feed" ? "hidden sm:block" : "line-clamp-2 sm:line-clamp-none"}`}>{mode === "feed"
+          ? "Endless feed: 4-step distilled previews, opened images re-generated in 8 steps and upscaled ×4 – all in your browser."
+          : "8-step CFG-distilled DiT + TAEF2 / FLUX.2 VAE decoder, running fully in your browser. Weights stream from the GitHub pre-release."}</p>
       </header>
+      {settingsOpen && (
+        <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
+          <div className="space-y-5">
+            <SourceSettings />
+            <div className="flex gap-2 text-sm">
+              <a className="chip flex-1 py-2 text-center" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
+              <a className="chip flex-1 py-2 text-center" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights release</a>
+            </div>
+          </div>
+        </Sheet>
+      )}
 
       {feedSeen && manifest && vocab && pipe.current && (
         <Feed manifest={manifest} vocab={vocab} pipe={pipe.current} active={mode === "feed"} choice={choice} precision={precision}
