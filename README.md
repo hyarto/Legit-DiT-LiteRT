@@ -186,6 +186,24 @@ PW_DIR=... node scripts/feed-scroll-test.mjs                                    
 
 > 同样的诚实声明:沙箱没有真 GPU,feed 里的 DiT 没有在 WebGPU 上跑过(软件 WebGPU 要 4–5 GB);cfg4 与 cfg8 是同一结构、同一套算子,cfg8 的 WebGPU 全加速结论适用。
 
+### 下载源:Vercel / ghproxy
+
+权重从 GitHub pre-release 拉取。设置(⚙)里可选 **Auto**(先走同源 `/api/asset`,慢或不通再换 ghproxy 镜像)、**ghproxy**(公共 GitHub 镜像,国内通常更快;可测速、可指定镜像、可填自定义镜像前缀)、**Vercel**。所有来源都用 `manifest.json` 里的 sha256 校验,镜像返回错误/过期字节只会换下一个源。URL 参数:`?source=auto|vercel|ghproxy`、`?ghproxy=https://my-mirror`。
+
+### PWA(可安装 / 离线运行)
+
+* **安装**:带 manifest + 图标(any / maskable / apple-touch),Chromium 系浏览器在页头和设置里出现 *Install*,iOS 在设置里提示"分享 → 添加到主屏幕"。`viewport-fit=cover` + safe-area,安装后全屏(standalone),系统返回键/手势先关闭放大查看而不是退出应用。
+* **Service Worker**(`web/public/sw.js`,手写,无构建依赖):缓存应用壳(解析 `index.html` 引用的所有资源)、`/wasm/*` LiteRT 运行时、图标;导航请求"网络优先 4 s 超时回退缓存",所以新部署立刻生效、断网也能启动。`/api/*`、跨域(ghproxy / GitHub)和 Range 请求不经过它。长期驻留的已安装应用回到前台时会检查新版本并弹出 *Reload* 提示。
+* **离线模型**:权重由页面自己下载、校验并存入 Cache Storage(按 sha256 为 key,换了权重自动更新、不会重复下载)。设置 → *App & offline* 里可一键 *Save feed essentials*(cfg4 + TAEF2,约 249 MB)或单独保存/删除每个模型,显示占用并可申请持久化存储。`manifest.json` / `attributes.json` 也有本地副本:网络 3 s 内没回应就直接用本地副本启动。
+* **无尽流不再有超分**:点开图片只做 8 步重生成(同 seed),这就是最终图,保存为无损 PNG。
+
+```bash
+# PWA 与手机端交互的无头 Chromium 测试(不需要模型;ASSET_DIR 里放 manifest.json + attributes.json)
+cd web && npm run build && ASSET_DIR=/path/to/release-files node scripts/serve-local.mjs &
+PW_DIR=/path/with/playwright-core node scripts/pwa-test.mjs            # SW 安装、壳缓存、断网重载、manifest/图标
+PW_DIR=... node scripts/mobile-viewer-test.mjs                          # 390×844 触屏:打开/滑动/返回键/Studio,URL 跟随标签
+```
+
 ### 部署到 Vercel
 
 [![Deploy](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/hyarto/Legit-DiT-LiteRT)
