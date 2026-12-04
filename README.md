@@ -88,6 +88,45 @@ pytest tests -q
 
 其他选项:`--fp16-weights`(额外产出仅权重 fp16 的 `*.fp16.tflite`,体积减半)、`--parts`、`--variants`、`--lightweight`(降低转换内存)。
 
+## Web demo(浏览器内推理,可直接部署到 Vercel)
+
+`web/` 是一个纯前端 demo(Vite + React + Tailwind + [LiteRT.js](https://ai.google.dev/edge/litert/web)),在浏览器里完整跑 8 步采样 + VAE 解码,**有 WebGPU 就用 WebGPU**,否则自动退到 Wasm(CPU)。
+权重不进仓库,运行时从本仓库的 GitHub pre-release(`v0.1.0-pre`)拉取,并按 `manifest.json` 里的 sha256 校验、写入 Cache Storage(同一份权重只下载一次;替换 release 里的权重后 sha 变化,会自动重新下载)。
+
+* 两个 variant(original / mask-refine,后者可在画布上画姿态剪影),全部属性下拉框,seed,历史,PNG 下载
+* 低内存模式(默认在 `deviceMemory < 8` 时开启):同一时刻只驻留一个模型
+* GPU 精度 fp16 / fp32;fp16 产生 NaN 时提示并切到 fp32
+
+### 部署到 Vercel
+
+[![Deploy](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/hyarto/Legit-DiT-LiteRT)
+
+导入仓库即可,**不需要任何设置**(根目录的 `vercel.json` 已指定 `web/` 的安装/构建/输出目录)。
+
+GitHub release 下载地址会 302 到没有 CORS 头的存储域名,浏览器不能直接 `fetch`,所以 `api/asset.js`(Vercel Edge Function)在服务端跟随重定向并**流式**转发(白名单文件名,支持 Range)。可选环境变量:`GH_REPO`(默认 `hyarto/Legit-DiT-LiteRT`)、`GH_RELEASE_TAG`(默认 `v0.1.0-pre`)。
+
+本地运行:
+
+```bash
+cd web && npm install && npm run dev
+# 开发服务器没有 /api/asset,可指向任何带 CORS 的目录/服务:
+#   http://localhost:5173/?assets=http://localhost:8000/      (目录里放 *.tflite + manifest.json + attributes.json)
+# 或者用 `npx vercel dev`(仓库根目录)同时跑前端和 edge function
+```
+
+### 浏览器端验证
+
+在无头 Chromium(SwiftShader 软件 WebGPU / Wasm)里用固定噪声 + 固定属性与 Python `ai_edge_litert` 参考输出逐项对比:
+
+| 后端 | 模型 | latent 最大误差 | 像素最大差 |
+|---|---|---|---|
+| Wasm | original | 2.8e-5 | 1 / 255 |
+| Wasm | mask-refine(带 mask) | 2.4e-6 | 0 |
+| WebGPU fp32 | VAE decoder | 7.9e-6(输出) | – |
+| WebGPU fp32 | DiT(整图 offload,`isFullyAccelerated = true`) | 见 `web/` 提交记录 | |
+
+> WebGPU 路径是在**软件**实现上验证的(沙箱没有真 GPU),真机 fp16 的数值/速度未实测;若有问题,界面里切到 fp32 即可。
+
 ## 范围
 
 只转换 **mask-refine CFG 8**、**original CFG 8** 和 VAE。teacher / cfg4 不在范围内;转换器直接从 checkpoint 张量形状推断结构,同结构的其他学生权重理论上可直接用。

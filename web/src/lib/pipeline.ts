@@ -25,6 +25,7 @@ export interface GenerateOptions {
 export interface GenerateResult {
   image: ImageData;
   latent: Float32Array;
+  backend: Backend;
   timings: { dit: number; decode: number; total: number };
 }
 
@@ -112,7 +113,7 @@ export async function webgpuUsable(): Promise<{ ok: boolean; reason?: string; f1
   }
 }
 
-interface Loaded { model: CompiledModel; backend: Backend; full: boolean; inputs: string[]; outputs: string[] }
+interface Loaded { model: CompiledModel; backend: Backend; precision: string; full: boolean; inputs: string[]; outputs: string[] }
 
 export const defaultLowMemory = () => ((navigator as any).deviceMemory ?? 4) < 8;
 
@@ -139,7 +140,7 @@ export class Pipeline {
         const full = b === "webgpu" ? model.isFullyAccelerated : false;
         this.log(`${label}: compiled on ${b}${b === "webgpu" ? (full ? " (fully accelerated)" : " (partially accelerated)") : ""} in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
         return {
-          model, backend: b, full,
+          model, backend: b, full, precision: this.precision,
           inputs: model.getInputDetails().map((d) => d.name),
           outputs: model.getOutputDetails().map((d) => d.name),
         };
@@ -152,7 +153,7 @@ export class Pipeline {
   }
 
   async ensureDit(variant: Variant, choice: BackendChoice, onProgress?: Progress) {
-    if (this.dit && this.dit.variant === variant && (choice === "auto" || this.dit.backend === choice)) return;
+    if (this.dit && this.dit.variant === variant && (choice === "auto" || this.dit.backend === choice) && (this.dit.backend === "wasm" || this.dit.precision === this.precision)) return;
     this.dit?.model.delete(); this.dit = null;
     const name = DIT_FILE[variant];
     const bytes = await loadWeights(name, this.manifest.files[name], onProgress);
@@ -164,7 +165,7 @@ export class Pipeline {
   async ensureDecoder(choice: BackendChoice, onProgress?: Progress) {
     // decode on the same backend as the DiT
     const want: BackendChoice = choice === "auto" && this.dit ? this.dit.backend : choice;
-    if (this.dec && (want === "auto" || this.dec.backend === want)) return;
+    if (this.dec && (want === "auto" || this.dec.backend === want) && (this.dec.backend === "wasm" || this.dec.precision === this.precision)) return;
     this.dec?.model.delete(); this.dec = null;
     const bytes = await loadWeights(DECODER_FILE, this.manifest.files[DECODER_FILE], onProgress);
     this.dec = await this.compile(bytes, want, DECODER_FILE);
@@ -182,7 +183,7 @@ export class Pipeline {
     return tensors;
   }
 
-  private async run(l: Loaded, data: Record<string, [Float32Array, number[]]>): Promise<Float32Array> {
+  async run(l: Loaded, data: Record<string, [Float32Array, number[]]>): Promise<Float32Array> {
     const inputs = Pipeline.named(l, data);
     let outs: Record<string, Tensor> | undefined;
     try {
@@ -251,7 +252,7 @@ export class Pipeline {
       for (let c = 0; c < 3; c++) px[i * 4 + c] = Math.round((img[i * 3 + c] + 1) * 127.5);
       px[i * 4 + 3] = 255;
     }
-    return { image: new ImageData(px, w, h), latent: x, timings: { dit: tDit - t0, decode: tEnd - tDit, total: tEnd - t0 } };
+    return { image: new ImageData(px, w, h), latent: x, backend: this.backend, timings: { dit: tDit - t0, decode: tEnd - tDit, total: tEnd - t0 } };
   }
 
   private decShape(n: number): [number, number] {

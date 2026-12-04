@@ -46,10 +46,10 @@ export default function App() {
         setBootErr(e instanceof Error ? e.message : String(e));
       }
     })();
-    webgpuUsable().then(setGpu);
+    webgpuUsable().then((g) => { setGpu(g); if (g.ok && !g.f16) setPrecision("fp32"); });
   }, [log]);
 
-  const generate = useCallback(async (opts?: { noise?: Float32Array; seed?: number }) => {
+  const generate = useCallback(async (opts?: { noise?: Float32Array; seed?: number; mask?: Float32Array }) => {
     const p = pipe.current;
     if (!p || busy) return;
     setBusy(true); setErr(null); setResult(null);
@@ -58,7 +58,7 @@ export default function App() {
     try {
       const t0 = performance.now();
       const useSeed = opts?.seed ?? seed;
-      const mask = variant === "maskrefine" ? maskRef.current?.read() ?? null : null;
+      const mask = opts?.mask ?? (variant === "maskrefine" ? maskRef.current?.read() ?? null : null);
       const r = await p.generate({
         variant, labels, seed: useSeed, mask, noise: opts?.noise, choice, lowMemory, onProgress: onProg,
         onLoad: (w) => setStage(`Loading ${w}`),
@@ -69,13 +69,20 @@ export default function App() {
       cv.width = r.image.width; cv.height = r.image.height;
       cv.getContext("2d")!.putImageData(r.image, 0, 0);
       const url = cv.toDataURL("image/png");
-      setResult({ url, timings: r.timings, backend: p.dit!.backend, seed: useSeed, variant });
+      setResult({ url, timings: r.timings, backend: r.backend, seed: useSeed, variant });
       setGallery((g) => [{ url, seed: useSeed }, ...g].slice(0, 12));
       log(`done in ${((performance.now() - t0) / 1000).toFixed(1)}s (DiT ${(r.timings.dit / 1000).toFixed(2)}s, VAE ${(r.timings.decode / 1000).toFixed(2)}s)`);
       return r;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      log(`ERROR ${msg}`); setErr(msg);
+      log(`ERROR ${msg}`);
+      if (/NaN\/Inf/.test(msg) && precision === "fp16" && p.backend === "webgpu") {
+        log("fp16 produced NaN/Inf – retrying with fp32 GPU precision");
+        setPrecision("fp32"); p.precision = "fp32";
+        setBusy(false); setErr("fp16 overflowed on this GPU – switched to fp32, press Generate again.");
+        return;
+      }
+      setErr(msg);
     } finally {
       setBusy(false); setStage(""); setStep(null);
     }
