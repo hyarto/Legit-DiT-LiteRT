@@ -11,23 +11,32 @@ const fromQuery =
 
 const explicitBase = fromQuery ?? (import.meta.env.VITE_ASSET_BASE as string | undefined) ?? null;
 
-/** Same-origin edge function first (Vercel); the public deployment as a CORS-enabled fallback for other hosts. */
-const BASE_CANDIDATES = ["/api/asset?name=", "https://legitdit.vercel.app/api/asset?name="];
+/** Same-origin edge function first (Vercel); public deployments as CORS-enabled fallbacks for other hosts. */
+const BASE_CANDIDATES = [
+  "/api/asset?name=",
+  "https://legit-dit.vercel.app/api/asset?name=",
+  "https://legitdit.vercel.app/api/asset?name=",
+];
 
 export let ASSET_BASE: string = explicitBase ?? BASE_CANDIDATES[0];
 
 /**
- * Pick the first asset base that really serves `manifest.json` (a static host answers `/api/asset` with the SPA's
- * index.html, which is not JSON).  Skipped when the base is given explicitly (`?assets=` / `VITE_ASSET_BASE`).
+ * Pick the asset base to use (skipped when given explicitly via `?assets=` / `VITE_ASSET_BASE`).  A static host answers
+ * `/api/asset` with the SPA's index.html (not JSON), and an older deployment may not allow the newer files, so the first
+ * pass wants a base that serves `manifest.json` *and* the feed model; the second pass settles for the manifest alone.
  */
 export async function probeAssetBase(): Promise<string> {
   if (explicitBase) return ASSET_BASE;
-  for (const b of BASE_CANDIDATES) {
+  const ok = async (b: string, file: string, head: boolean) => {
     try {
-      const r = await fetch(`${b}manifest.json`, { cache: "no-cache" });
-      if (r.ok && /json/.test(r.headers.get("content-type") ?? "")) { ASSET_BASE = b; return b; }
-    } catch { /* try the next one */ }
-  }
+      const r = await fetch(`${b}${file}`, { method: head ? "HEAD" : "GET", cache: "no-cache" });
+      return r.ok && (head || /json/.test(r.headers.get("content-type") ?? ""));
+    } catch { return false; }
+  };
+  for (const b of BASE_CANDIDATES)
+    if ((await ok(b, "manifest.json", false)) && (await ok(b, "legit-dit-original-cfg4.tflite", true))) { ASSET_BASE = b; return b; }
+  for (const b of BASE_CANDIDATES)
+    if (await ok(b, "manifest.json", false)) { ASSET_BASE = b; return b; }
   return ASSET_BASE;
 }
 
