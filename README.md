@@ -8,6 +8,8 @@
 | `legit-dit-maskrefine-cfg8.tflite` | mask-refine CFG 8,单步速度场 | 243 MB |
 | `legit-vae-decoder.tflite` | 归一化 latent → RGB | 200 MB |
 | `legit-vae-encoder.tflite` | RGB → 归一化 latent(img2img 用) | 139 MB |
+| `legit-taef2-decoder.tflite` | **[TAEF2](https://huggingface.co/madebyollin/taef2) 解码器**(tiny VAE):归一化 latent → RGB,web demo 默认使用 | 5.7 MB |
+| `legit-taef2-encoder.tflite` | TAEF2 编码器 | 5.7 MB |
 | `attributes.json`, `manifest.json` | 属性词表、I/O 规格、采样说明 | |
 
 转换好的模型在 GitHub Releases(prerelease)里。
@@ -45,6 +47,35 @@ GPU delegate 对 rank>4 张量、int64、gather、fp16 下的大数值都很敏�
 审计:DiT ×2、VAE decoder / encoder 均 **无需检查的算子、无 rank>4 张量、无 int64、无动态 shape**。
 
 > ⚠️ **诚实声明**:转换环境(沙箱)没有 GPU,所以**没有在真实 GPU delegate 上跑过**。"可 offload" 的依据是静态审计 + CPU fp16 模拟。上机后若有 partition 被拆开,先看 `audit` 的 histogram;精确 erf-GELU 若不被你的 delegate 支持,可用 `--gelu-approx`(tanh 近似,有轻微数值差异)。
+
+## TAEF2(tiny VAE)
+
+[madebyollin/taef2](https://huggingface.co/madebyollin/taef2)(MIT)和 FLUX.2 VAE 用同一套 latent 接口,但只有 10.7 MB。`legit_litert/taef2.py` 把它重写成 GPU 友好版本并转成 LiteRT:
+
+* **直接吃 DiT 输出的归一化 latent**(模型卡里的 diffusers wrapper 用的是恒等 BatchNorm),所以不像 `legit-vae-decoder` 那样需要折叠 BN;接口同为 `(1,36,24,32) NHWC → (1,288,192,3)`,输出已映射到 [-1,1](不 clamp,demo 在转 8bit 时 clamp)。
+* `Clamp = tanh(x/3)*3` 的 `*3` 折进第一个卷积;`[0,1]→[-1,1]` 折进最后一个卷积;ReLU 被融合进 CONV_2D。
+* 中间块的 `GroupNorm(4,256)` 用 `GroupNormG`(MEAN/SUB/MUL/RSQRT + 1×1 conv,无 5D);编码器的 stride-2 卷积用显式对称 PAD + VALID conv(避免 TFLite SAME 对 stride 2 的非对称填充)。
+* 解码器 92 个算子:`CONV_2D×47, ADD×16, MUL×13, MEAN×6, SUB×3, RSQRT×3, RESIZE_NEAREST_NEIGHBOR×3, TANH×1`;审计无需检查的算子、无 rank>4 / int64 / 动态 shape。
+
+| 验证 | 结果 |
+|---|---|
+| tflite(CPU) vs 原版 `taesd.py`(解码器 / 编码器) | 3e-6 / 3e-6(最大绝对误差) |
+| fp16 模拟(CPU) 解码器 / 编码器 | 3.8e-3 / 4.1e-3(8bit 1 LSB = 7.8e-3) |
+| **浏览器 WebGPU(LiteRT.js)解码器**,真实 latent,fp32 | **`fully accelerated`**,与 CPU 参考相差 8.7e-6 |
+| 浏览器 WebGPU 编码器 | **`fully accelerated`**,输出与 CPU 相同(~1e-6) |
+| 真实 latent 质量(FLUX.2 VAE 编码一张图 → 两个解码器) | FLUX.2 VAE 41.2 dB;TAEF2 34.5 dB(对原图);TAEF2 对 FLUX.2 VAE 解码 34.7 dB |
+| Wasm(CPU)端到端 seed 42 的 VAE 解码耗时 | TAEF2 **0.75 s**,FLUX.2 VAE 17.2 s |
+| SwiftShader 软件 WebGPU 解码耗时 | TAEF2 **8 s**,FLUX.2 VAE ≈ 3 min |
+
+![FLUX.2 VAE(左)vs TAEF2(右),同一 latent](docs/decoder-compare.png)
+
+> TAEF2 细节略软于 FLUX.2 VAE,换来 35× 小、20×+ 快。fp16 同样**没法在软件 WebGPU 上验证**(SwiftShader 无 `shader-f16`),依据是 CPU fp16 模拟。
+
+```bash
+python -m legit_litert.fetch --dest Legit-DiT --taef2                    # taef2.safetensors (+ taesd.py 仅对照用)
+python scripts/convert.py --source Legit-DiT --out dist --parts taef2-decoder taef2-encoder --merge-manifest
+python scripts/verify.py  --taef2 --source Legit-DiT --out dist          # 加 --vae-ref-dir D --image X.png 做真实 latent 质量对比
+```
 
 ## 模型接口
 
@@ -94,6 +125,7 @@ pytest tests -q
 权重不进仓库,运行时从本仓库的 GitHub pre-release(`v0.1.0-pre`)拉取,并按 `manifest.json` 里的 sha256 校验、写入 Cache Storage(同一份权重只下载一次;替换 release 里的权重后 sha 变化,会自动重新下载)。
 
 * 两个 variant(original / mask-refine,后者可在画布上画姿态剪影),全部属性下拉框,seed,历史,PNG 下载
+* **解码器可选**:默认 **TAEF2**(5.7 MB,几乎瞬时),界面里一键切回 FLUX.2 VAE(200 MB,更锐利);release 里没有 TAEF2 文件时自动退回 VAE。TAEF2 很小,低内存模式下也和 DiT 同时驻留
 * 低内存模式(默认在 `deviceMemory < 8` 时开启):同一时刻只驻留一个模型
 * GPU 精度 fp16 / fp32;fp16 产生 NaN 时提示并切到 fp32
 
@@ -128,7 +160,8 @@ cd web && npm install && npm run dev
 ```bash
 cd web && npm ci && npm run build
 ASSET_DIR=/path/to/release-files node scripts/serve-local.mjs &      # http://localhost:4173
-PW_DIR=/path/with/playwright-core node scripts/browser-test.mjs --backend webgpu --precision fp32 --variant maskrefine --mask
+PW_DIR=/path/with/playwright-core node scripts/browser-test.mjs --backend webgpu --precision fp32 --variant maskrefine --mask [--decoder taef2|vae]
+# 只测解码器:--decoder-only [--latent-file l.f32 --ref-file ref.f32]  (打印 fullyAccelerated 和与参考的误差)
 ```
 
 > 软件 WebGPU 很慢(DiT ≈ 12 s/步,VAE ≈ 3 min,且约需 4–5 GB 内存+swap);真机 GPU 上是显存而不是主机内存。**fp16 没法在软件 WebGPU 上验证**(SwiftShader 没有 `shader-f16`),真机上若 fp16 出问题,界面会自动提示并切到 fp32。
