@@ -18,10 +18,13 @@ const ALLOWED = new Set([
   "manifest.json",
   "attributes.json",
   "verify_report.json",
+  "verify_report_taef2.json",
   "legit-dit-original-cfg8.tflite",
   "legit-dit-maskrefine-cfg8.tflite",
   "legit-vae-decoder.tflite",
   "legit-vae-encoder.tflite",
+  "legit-taef2-decoder.tflite",
+  "legit-taef2-encoder.tflite",
 ]);
 
 const CORS = {

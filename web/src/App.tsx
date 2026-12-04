@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson, clearWeightCache, type Manifest, type Progress } from "./lib/assets";
 import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
-import { REPO_URL, RELEASE_PAGE, type Variant } from "./lib/config";
+import { REPO_URL, RELEASE_PAGE, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 
@@ -15,6 +15,7 @@ export default function App() {
   const [gpu, setGpu] = useState<{ ok: boolean; reason?: string; f16?: boolean; adapter?: string } | null>(null);
 
   const [variant, setVariant] = useState<Variant>("original");
+  const [decoder, setDecoder] = useState<DecoderKind>(DEFAULT_DECODER);
   const [choice, setChoice] = useState<BackendChoice>("auto");
   const [precision, setPrecision] = useState<"fp16" | "fp32">("fp16");
   const [labels, setLabels] = useState<Labels>(PRESETS[0].labels);
@@ -28,7 +29,7 @@ export default function App() {
   const [dl, setDl] = useState<Record<string, Dl>>({});
   const [err, setErr] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
-  const [result, setResult] = useState<{ url: string; timings: { dit: number; decode: number; total: number }; backend: string; seed: number; variant: Variant } | null>(null);
+  const [result, setResult] = useState<{ url: string; timings: { dit: number; decode: number; total: number }; backend: string; decoder: DecoderKind; seed: number; variant: Variant } | null>(null);
   const [gallery, setGallery] = useState<{ url: string; seed: number }[]>([]);
 
   const pipe = useRef<Pipeline | null>(null);
@@ -60,7 +61,7 @@ export default function App() {
       const useSeed = opts?.seed ?? seed;
       const mask = opts?.mask ?? (variant === "maskrefine" ? maskRef.current?.read() ?? null : null);
       const r = await p.generate({
-        variant, labels, seed: useSeed, mask, noise: opts?.noise, choice, lowMemory, onProgress: onProg,
+        variant, decoder, labels, seed: useSeed, mask, noise: opts?.noise, choice, lowMemory, onProgress: onProg,
         onLoad: (w) => setStage(`Loading ${w}`),
         onStage: (s) => { setStage(s === "sampling" ? "Sampling" : "Decoding"); setStep(null); },
         onStep: (i, n) => setStep([i, n]),
@@ -69,9 +70,9 @@ export default function App() {
       cv.width = r.image.width; cv.height = r.image.height;
       cv.getContext("2d")!.putImageData(r.image, 0, 0);
       const url = cv.toDataURL("image/png");
-      setResult({ url, timings: r.timings, backend: r.backend, seed: useSeed, variant });
+      setResult({ url, timings: r.timings, backend: r.backend, decoder: r.decoder, seed: useSeed, variant });
       setGallery((g) => [{ url, seed: useSeed }, ...g].slice(0, 12));
-      log(`done in ${((performance.now() - t0) / 1000).toFixed(1)}s (DiT ${(r.timings.dit / 1000).toFixed(2)}s, VAE ${(r.timings.decode / 1000).toFixed(2)}s)`);
+      log(`done in ${((performance.now() - t0) / 1000).toFixed(1)}s (DiT ${(r.timings.dit / 1000).toFixed(2)}s, VAE ${(r.timings.decode / 1000).toFixed(2)}s, ${r.decoder === "taef2" ? "TAEF2" : "VAE"})`);
       return r;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -86,11 +87,11 @@ export default function App() {
     } finally {
       setBusy(false); setStage(""); setStep(null);
     }
-  }, [busy, choice, labels, log, lowMemory, precision, seed, variant]);
+  }, [busy, choice, decoder, labels, log, lowMemory, precision, seed, variant]);
 
   // debug / test hook
   useEffect(() => {
-    (window as any).__legit = { generate, pipe: () => pipe.current, setLabels, setVariant, setChoice, setPrecision, setLowMemory, logs: () => logs };
+    (window as any).__legit = { generate, pipe: () => pipe.current, setLabels, setVariant, setChoice, setDecoder, setPrecision, setLowMemory, logs: () => logs };
   });
 
   const setField = (g: "global" | "local", f: string, val: string) =>
@@ -116,7 +117,7 @@ export default function App() {
           <h1 className="text-xl font-semibold tracking-tight text-white sm:text-2xl">
             Legit-DiT <span className="text-fuchsia-400">· LiteRT</span> <span className="text-zinc-500 font-normal">web demo</span>
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">8-step CFG-distilled DiT + FLUX.2 VAE, running fully in your browser. Weights stream from the GitHub pre-release.</p>
+          <p className="mt-1 text-sm text-zinc-400">8-step CFG-distilled DiT + TAEF2 / FLUX.2 VAE decoder, running fully in your browser. Weights stream from the GitHub pre-release.</p>
         </div>
         <nav className="flex items-center gap-2 text-sm">
           <a className="chip" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
@@ -147,6 +148,25 @@ export default function App() {
               <p className="mt-1.5 text-xs text-zinc-500">{variant === "maskrefine" ? "Optionally guided by a pose silhouette (draw on the right)." : "Text-attribute conditioned; no pose mask."}</p>
             </div>
             <div className="grid grid-cols-2 gap-3">
+              <div className="col-span-2">
+                <span className="label">Decoder (latent → image)</span>
+                <div className="flex gap-2">
+                  {(["taef2", "vae"] as DecoderKind[]).map((k) => {
+                    const missing = !!manifest && !manifest.files[DECODER_FILES[k]];
+                    const mbs = manifest?.files[DECODER_FILES[k]]?.bytes;
+                    return (
+                      <button key={k} disabled={missing} onClick={() => setDecoder(k)}
+                        title={missing ? "not in the release" : undefined}
+                        className={`chip flex-1 py-2 text-xs ${decoder === k ? "chip-on" : ""} ${missing ? "opacity-40" : ""}`}>
+                        {DECODER_LABEL[k]}{mbs ? ` · ${mb(mbs)} MB` : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1 text-xs text-zinc-500">
+                  {decoder === "taef2" ? "madebyollin/taef2: ~35× smaller and much faster, slightly softer detail." : "Original FLUX.2 VAE decoder: sharpest, but 200 MB and slow."}
+                </p>
+              </div>
               <div>
                 <span className="label">Backend</span>
                 <select className="field" value={choice} onChange={(e) => setChoice(e.target.value as BackendChoice)}>
@@ -238,7 +258,7 @@ export default function App() {
 
             {result && (
               <div className="mt-3 flex items-center justify-between text-xs text-zinc-400">
-                <span>{result.backend} · DiT {(result.timings.dit / 1000).toFixed(1)}s · VAE {(result.timings.decode / 1000).toFixed(1)}s</span>
+                <span>{result.backend} · DiT {(result.timings.dit / 1000).toFixed(1)}s · {result.decoder === "taef2" ? "TAEF2" : "VAE"} {(result.timings.decode / 1000).toFixed(1)}s</span>
                 <a className="chip" href={result.url} download={`legit-${result.variant}-${result.seed}.png`}>Save PNG</a>
               </div>
             )}

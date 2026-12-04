@@ -1,6 +1,6 @@
 import { loadLiteRt, loadAndCompile, Tensor, isWebGPUSupported, type CompiledModel } from "@litertjs/core";
 import { loadWeights, type Manifest, type Progress } from "./assets";
-import { DECODER_FILE, DIT_FILE, WASM_BASE, WASM_CDN, type Variant } from "./config";
+import { DECODER_FILES, DEFAULT_DECODER, DIT_FILE, WASM_BASE, WASM_CDN, type DecoderKind, type Variant } from "./config";
 import { onehot, type Labels, type Vocab } from "./attributes";
 
 export type Backend = "webgpu" | "wasm";
@@ -8,6 +8,8 @@ export type BackendChoice = "auto" | Backend;
 
 export interface GenerateOptions {
   variant: Variant;
+  /** latent decoder: tiny TAEF2 (default) or the FLUX.2 VAE.  Falls back to the VAE if the release has no TAEF2 file. */
+  decoder?: DecoderKind;
   choice?: BackendChoice;
   /** keep only one model resident at a time (default: on when navigator.deviceMemory < 8) */
   lowMemory?: boolean;
@@ -26,6 +28,7 @@ export interface GenerateResult {
   image: ImageData;
   latent: Float32Array;
   backend: Backend;
+  decoder: DecoderKind;
   timings: { dit: number; decode: number; total: number };
 }
 
@@ -120,7 +123,7 @@ export async function webgpuUsable(): Promise<{ ok: boolean; reason?: string; f1
   }
 }
 
-interface Loaded { model: CompiledModel; backend: Backend; precision: string; full: boolean; inputs: string[]; outputs: string[] }
+interface Loaded { kind?: DecoderKind; model: CompiledModel; backend: Backend; precision: string; full: boolean; inputs: string[]; outputs: string[] }
 
 export const defaultLowMemory = () => ((navigator as any).deviceMemory ?? 4) < 8;
 
@@ -169,13 +172,20 @@ export class Pipeline {
     this.backend = l.backend;
   }
 
-  async ensureDecoder(choice: BackendChoice, onProgress?: Progress) {
+  /** The decoder that will really be used: the requested one if the release ships it, else the FLUX.2 VAE. */
+  resolveDecoder(kind: DecoderKind = DEFAULT_DECODER): DecoderKind {
+    return this.manifest.files[DECODER_FILES[kind]] ? kind : "vae";
+  }
+
+  async ensureDecoder(choice: BackendChoice, onProgress?: Progress, kind: DecoderKind = DEFAULT_DECODER) {
+    kind = this.resolveDecoder(kind);
     // decode on the same backend as the DiT
     const want: BackendChoice = choice === "auto" && this.dit ? this.dit.backend : choice;
-    if (this.dec && (want === "auto" || this.dec.backend === want) && (this.dec.backend === "wasm" || this.dec.precision === this.precision)) return;
+    if (this.dec && this.dec.kind === kind && (want === "auto" || this.dec.backend === want) && (this.dec.backend === "wasm" || this.dec.precision === this.precision)) return;
     this.dec?.model.delete(); this.dec = null;
-    const bytes = await loadWeights(DECODER_FILE, this.manifest.files[DECODER_FILE], onProgress);
-    this.dec = await this.compile(bytes, want, DECODER_FILE);
+    const file = DECODER_FILES[kind];
+    const bytes = await loadWeights(file, this.manifest.files[file], onProgress);
+    this.dec = { ...(await this.compile(bytes, want, file)), kind };
   }
 
   dispose() { this.dit?.model.delete(); this.dec?.model.delete(); this.dit = this.dec = null; }
@@ -212,10 +222,13 @@ export class Pipeline {
       const g = await webgpuUsable();
       if (g.ok && !g.f16) { this.precision = "fp32"; this.log("adapter has no shader-f16 → using fp32 GPU precision"); }
     }
-    if (low) { this.dec?.model.delete(); this.dec = null; }
+    const kind = this.resolveDecoder(o.decoder);
+    // TAEF2 is only ~6 MB, so it can stay resident next to the DiT even in low-memory mode
+    const keepDec = !low || kind === "taef2";
+    if (!keepDec || (this.dec && this.dec.kind !== kind)) { this.dec?.model.delete(); this.dec = null; }
     o.onLoad?.("DiT");
     await this.ensureDit(o.variant, choice, o.onProgress);
-    if (!low) { o.onLoad?.("VAE decoder"); await this.ensureDecoder(choice, o.onProgress); }
+    if (keepDec) { o.onLoad?.(kind === "taef2" ? "TAEF2 decoder" : "VAE decoder"); await this.ensureDecoder(choice, o.onProgress, kind); }
     const io = this.manifest.dit;
     const [, H, W, C] = io.latent_nhwc;
     const [, MH, MW] = io.pose_mask_nhwc;
@@ -249,16 +262,16 @@ export class Pipeline {
       o.onStep?.(i + 1, steps);
     }
     const tDit = performance.now();
-    if (low) {
+    if (!keepDec) {
       this.dit?.model.delete(); this.dit = null;
       o.onLoad?.("VAE decoder");
-      await this.ensureDecoder(choice, o.onProgress);
+      await this.ensureDecoder(choice, o.onProgress, kind);
     }
     o.onStage?.("decoding");
-    this.log("decoding latent");
+    this.log(`decoding latent with ${kind === "taef2" ? "TAEF2" : "FLUX.2 VAE"}`);
     const img = await this.run(this.dec!, { latent: [x, [1, H, W, C]] });
     const tEnd = performance.now();
-    if (low) { this.dec?.model.delete(); this.dec = null; }
+    if (!keepDec) { this.dec?.model.delete(); this.dec = null; }
 
     if (this.backend === "webgpu") assertAlive(img, "VAE decoder", this.precision);
     const [h, w] = this.decShape(img.length);
@@ -267,7 +280,7 @@ export class Pipeline {
       for (let c = 0; c < 3; c++) px[i * 4 + c] = Math.round((img[i * 3 + c] + 1) * 127.5);
       px[i * 4 + 3] = 255;
     }
-    return { image: new ImageData(px, w, h), latent: x, backend: this.backend, timings: { dit: tDit - t0, decode: tEnd - tDit, total: tEnd - t0 } };
+    return { image: new ImageData(px, w, h), latent: x, backend: this.backend, decoder: kind, timings: { dit: tDit - t0, decode: tEnd - tDit, total: tEnd - t0 } };
   }
 
   private decShape(n: number): [number, number] {

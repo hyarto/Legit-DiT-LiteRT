@@ -30,4 +30,12 @@ export const DIT_FILE: Record<Variant, string> = {
   original: "legit-dit-original-cfg8.tflite",
   maskrefine: "legit-dit-maskrefine-cfg8.tflite",
 };
-export const DECODER_FILE = "legit-vae-decoder.tflite";
+
+/** Latent -> image decoders.  TAEF2 (tiny, 5.7 MB) is the default; the FLUX.2 VAE (200 MB) is the high-quality option. */
+export type DecoderKind = "taef2" | "vae";
+export const DECODER_FILES: Record<DecoderKind, string> = {
+  taef2: "legit-taef2-decoder.tflite",
+  vae: "legit-vae-decoder.tflite",
+};
+export const DECODER_LABEL: Record<DecoderKind, string> = { taef2: "TAEF2 (tiny, fast)", vae: "FLUX.2 VAE (best quality)" };
+export const DEFAULT_DECODER: DecoderKind = "taef2";

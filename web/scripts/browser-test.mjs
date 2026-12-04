@@ -1,13 +1,14 @@
 // End-to-end browser test (headless Chromium via playwright-core).
 //
 //   node scripts/browser-test.mjs [--url http://localhost:4173] [--backend webgpu|wasm] [--variant original|maskrefine]
+//                                 [--decoder taef2|vae] [--latent-file l.f32 --ref-file ref.f32  (with --decoder-only)]
 //                                 [--precision fp32|fp16] [--out out.png] [--seed 42] [--mask] [--chrome /path/to/chrome]
 //
 // Needs `playwright-core` (set PW_DIR to a directory that has it in node_modules) and a Chromium.
 // WebGPU is enabled through the SwiftShader software adapter if there is no real GPU.
 // Exit code 0 = an image was produced and it is not blank.
 import { createRequire } from "node:module";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const require = createRequire((process.env.PW_DIR ? process.env.PW_DIR + "/" : process.cwd() + "/") + "x.js");
 const { chromium } = require("playwright-core");
@@ -26,6 +27,10 @@ const seed = +arg("seed", 42);
 const out = arg("out", `out-${variant}-${backend}-${precision}.png`);
 const useMask = !!arg("mask", false);
 const decoderOnly = !!arg("decoder-only", false);
+const decoder = arg("decoder", "taef2");
+const latentFile = arg("latent-file", null), refFile = arg("ref-file", null);
+const f32 = (f) => { const b = readFileSync(f); return Array.from(new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4)); };
+const latentIn = latentFile ? f32(latentFile) : null;
 const timeoutMs = +arg("timeout", 1500) * 1000;
 
 const browser = await chromium.launch({
@@ -51,7 +56,7 @@ console.log("webgpu info:", JSON.stringify(await page.evaluate(async () => {
 
 const t0 = Date.now();
 const res = await Promise.race([
-  page.evaluate(async ({ backend, variant, precision, seed, useMask, decoderOnly }) => {
+  page.evaluate(async ({ backend, variant, precision, seed, useMask, decoderOnly, decoder, latentIn }) => {
     const p = window.__legit.pipe();
     p.precision = precision;
     const labels = {
@@ -65,27 +70,36 @@ const res = await Promise.race([
     }
     if (decoderOnly) { // VAE decoder alone on a random latent
       const [, H, W, C] = p.manifest.dit.latent_nhwc;
-      await p.ensureDecoder(backend);
-      const lat = new Float32Array(H * W * C); for (let i = 0; i < lat.length; i++) lat[i] = Math.sin(i * 12.9898) * 0.5;
+      p.dit = null;
+      await p.ensureDecoder(backend, undefined, decoder);
+      const lat = new Float32Array(H * W * C); for (let i = 0; i < lat.length; i++) lat[i] = latentIn ? latentIn[i] : Math.sin(i * 12.9898) * 0.5;
       const t = performance.now();
       const img = await p.run(p.dec, { latent: [lat, [1, H, W, C]] });
+      const full = p.dec.full;
+      const bytes = new Uint8Array(img.buffer.slice(0));
       let mn = 1e9, mx = -1e9, bad = 0; for (const v of img) { if (!Number.isFinite(v)) bad++; else { mn = Math.min(mn, v); mx = Math.max(mx, v); } }
-      return { decoderOnly: true, ms: performance.now() - t, n: img.length, min: mn, max: mx, nonFinite: bad, png: "data:,", std: 99 };
+      let b64 = ""; for (let i = 0; i < bytes.length; i += 32768) b64 += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      return { decoderOnly: true, decoder: p.dec.kind, backend: p.dec.backend, fullyAccelerated: full, ms: performance.now() - t, n: img.length, min: mn, max: mx, nonFinite: bad, out: btoa(b64), png: "data:,", std: 99 };
     }
-    const r = await p.generate({ variant, choice: backend, lowMemory: true, labels, seed, mask });
+    const r = await p.generate({ variant, decoder, choice: backend, lowMemory: true, labels, seed, mask });
     const cv = document.createElement("canvas"); cv.width = r.image.width; cv.height = r.image.height;
     cv.getContext("2d").putImageData(r.image, 0, 0);
     const d = r.image.data; let sum = 0, sq = 0, n = 0;
     for (let i = 0; i < d.length; i += 4) { const v = (d[i] + d[i + 1] + d[i + 2]) / 3; sum += v; sq += v * v; n++; }
     const mean = sum / n;
     return { png: cv.toDataURL("image/png"), w: r.image.width, h: r.image.height, backend: r.backend, timings: r.timings, mean, std: Math.sqrt(sq / n - mean * mean), latent: Array.from(r.latent.slice(0, 8)) };
-  }, { backend, variant, precision, seed, useMask, decoderOnly }),
+  }, { backend, variant, precision, seed, useMask, decoderOnly, decoder, latentIn }),
   new Promise((_, rej) => setTimeout(() => rej(new Error(`timeout after ${timeoutMs / 1000}s`)), timeoutMs)),
 ]).catch((e) => ({ error: e.message }));
 
 if (res.error) { console.log("FAILED:", res.error); await browser.close(); process.exit(1); }
 if (res.png.length > 10) writeFileSync(out, Buffer.from(res.png.split(",")[1], "base64"));
-const { png, ...rest } = res;
+const { png, out: outB64, ...rest } = res;
+if (outB64) {
+  const b = Buffer.from(outB64, "base64"); const got = Array.from(new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4));
+  writeFileSync(out.replace(/\.png$/, ".f32"), b);
+  if (refFile) { const ref = f32(refFile); let m = 0, s2 = 0; for (let i = 0; i < ref.length; i++) { const d = Math.abs(got[i] - ref[i]); m = Math.max(m, d); s2 += d; } rest.vsRef = { maxAbs: m, meanAbs: s2 / ref.length }; }
+}
 console.log(JSON.stringify(rest, null, 1), `\nwall ${((Date.now() - t0) / 1000).toFixed(1)}s → ${out}`);
 await browser.close();
 process.exit(res.std > 5 ? 0 : 2);
