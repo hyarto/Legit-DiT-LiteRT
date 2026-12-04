@@ -1,0 +1,10 @@
+torch>=2.5
+litert-torch>=0.10
+ai-edge-litert>=2.3
+ai-edge-quantizer          # only for --fp16-weights
+safetensors>=0.4
+numpy
+Pillow
+# only for numerical reference checks (verify.py / tests):
+diffusers==0.37.1
+pytest

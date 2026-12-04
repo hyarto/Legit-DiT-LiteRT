@@ -1,0 +1,140 @@
+#!/usr/bin/env python
+"""Convert Legit-DiT (original + mask-refine, CFG 8 students) and the FLUX.2 VAE to LiteRT.
+
+Examples
+--------
+Real models (needs ~4 GB RAM / swap)::
+
+    python -m legit_litert.fetch --dest Legit-DiT
+    python scripts/convert.py --source Legit-DiT --out dist
+
+Pipeline smoke test with tiny random weights of the same architecture::
+
+    python scripts/convert.py --tiny --source Legit-DiT --out dist-tiny
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import torch  # noqa: E402
+
+from legit_litert import fetch  # noqa: E402
+from legit_litert.attributes import Schema  # noqa: E402
+from legit_litert.convert import convert_dit, convert_vae, to_fp16_weights  # noqa: E402
+from legit_litert.dit import DiTSpec, read_checkpoint  # noqa: E402
+
+VARIANTS = {
+    "original": ("cfg8.safetensors", "legit-dit-original-cfg8"),
+    "maskrefine": ("mask-refine/cfg8.safetensors", "legit-dit-maskrefine-cfg8"),
+}
+
+
+def sha256(path, block=1 << 20):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while b := f.read(block):
+            h.update(b)
+    return h.hexdigest()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--source", type=Path, default=Path("Legit-DiT"), help="local copy of the HF repo")
+    p.add_argument("--out", type=Path, default=Path("dist"))
+    p.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
+    p.add_argument("--parts", nargs="+", default=["dit", "vae-decoder", "vae-encoder"],
+                   choices=["dit", "vae-decoder", "vae-encoder"])
+    p.add_argument("--tiny", action="store_true", help="use tiny random checkpoints (pipeline test)")
+    p.add_argument("--fp16-weights", action="store_true", help="also write weight-only fp16 variants (*.fp16.tflite)")
+    p.add_argument("--gelu-approx", action="store_true",
+                   help="tanh-GELU instead of exact erf-GELU (only if your delegate lacks exact GELU)")
+    p.add_argument("--lightweight", action="store_true", help="litert-torch lightweight_conversion (lower RAM)")
+    p.add_argument("--no-download", action="store_true")
+    a = p.parse_args(argv)
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    prefix = "tiny-" if a.tiny else ""
+    if a.tiny:
+        from legit_litert.tiny import make_tiny_dit, make_tiny_vae
+        fetch.fetch(a.source, what=())
+        src = a.out / "_tiny_src"
+        ckpt = {"original": make_tiny_dit(src / "cfg8.safetensors", a.source, seed=1),
+                "maskrefine": make_tiny_dit(src / "mask-refine" / "cfg8.safetensors", a.source, seed=2)}
+        vae_dir = make_tiny_vae(src / "vae")
+        schema_path = None
+    else:
+        if not a.no_download:
+            fetch.fetch(a.source)
+        ckpt = {k: a.source / v[0] for k, v in VARIANTS.items()}
+        vae_dir = a.source / "vae"
+        schema_path = a.source / "cache" / "attributes.json"
+
+    manifest = {"format": "legit-litert-v1", "tiny": a.tiny, "torch": torch.__version__, "files": {}}
+    t0 = time.time()
+
+    if "dit" in a.parts:
+        for v in a.variants:
+            name = prefix + VARIANTS[v][1]
+            print(f"[dit:{v}] {ckpt[v]}", flush=True)
+            sd, run, md = read_checkpoint(ckpt[v])
+            spec = DiTSpec.from_state(sd, run)
+            del sd
+            out = convert_dit(ckpt[v], a.out / f"{name}.tflite", a.gelu_approx, a.lightweight)
+            files = [out]
+            if a.fp16_weights:
+                files.append(to_fp16_weights(out, a.out / f"{name}.fp16.tflite"))
+            for f in files:
+                manifest["files"][f.name] = {"kind": "dit", "variant": v, "bytes": f.stat().st_size,
+                                             "sha256": sha256(f), "checkpoint_step": md.get("checkpoint_step")}
+            manifest["dit"] = {
+                "latent_nhwc": [1, *spec.latent_hw, spec.in_channels],
+                "pose_mask_nhwc": [1, *spec.mask_hw, 1],
+                "time_feat": [1, spec.time_dim], "step_feat": [1, spec.time_dim],
+                "global_onehot": [1, len(spec.global_sizes), spec.global_pad],
+                "local_onehot": [1, len(spec.local_sizes), spec.local_pad],
+                "global_sizes": spec.global_sizes, "local_sizes": spec.local_sizes,
+                "inputs": ["x", "time_feat", "step_feat", "global_onehot", "local_onehot",
+                           "pose_mask", "pose_present"],
+                "output": "velocity, NHWC like x;   x_next = x - dt * velocity",
+                "sampling": {"steps": 8, "shift": 3.0,
+                             "times": "3u/(1+2u), u = linspace(1,0,9);  dt = t_i - t_{i+1}",
+                             "time_feat": "cat(cos(a), sin(a)), a = (v*1000) * 10000^(-k/128), k=0..127, v in {t, dt}"},
+                "guidance": {"attribute_cfg": 3.0, "pose_guidance": 1.5, "note": "baked into the weights"},
+            }
+
+    if a.parts and any(x.startswith("vae") for x in a.parts):
+        want = tuple(x.split("-")[1] for x in a.parts if x.startswith("vae"))
+        spec_hw = manifest.get("dit", {}).get("latent_nhwc", [1, 36, 24, 32])[1:3]
+        print("[vae]", vae_dir, flush=True)
+        outs = convert_vae(vae_dir, a.out, tuple(spec_hw), want, a.lightweight)
+        for part, f in outs.items():
+            files = [f]
+            if a.fp16_weights:
+                files.append(to_fp16_weights(f, f.with_name(prefix + f.stem + ".fp16.tflite")))
+            if prefix:
+                new = f.with_name(prefix + f.name)
+                f.rename(new)
+                files[0] = new
+            for g in files:
+                manifest["files"][g.name] = {"kind": f"vae-{part}", "bytes": g.stat().st_size, "sha256": sha256(g)}
+        manifest["vae"] = {"decoder": {"input": "latent NHWC normalised (1,H,W,32)", "output": "RGB NHWC in [-1,1]"},
+                           "encoder": {"input": "RGB NHWC in [-1,1]", "output": "normalised latent NHWC"},
+                           "bn": "folded into the graph"}
+
+    if schema_path and schema_path.exists():
+        shutil.copy(schema_path, a.out / "attributes.json")
+        manifest["attributes"] = Schema.load(schema_path).describe()
+    (a.out / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    print(f"done in {time.time() - t0:.0f}s ->", a.out)
+
+
+if __name__ == "__main__":
+    main()

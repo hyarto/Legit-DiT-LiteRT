@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+Legit-DiT/
+dist/
+dist-*/
+*.tflite
+*.safetensors
