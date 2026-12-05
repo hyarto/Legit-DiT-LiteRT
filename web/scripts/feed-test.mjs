@@ -25,7 +25,7 @@ page.on("console", (m) => { const t = m.text(); if (/\[legit\]|error|fail/i.test
 page.on("pageerror", (e) => console.log("[pageerror]", e.message));
 const t0 = Date.now();
 const el = () => ((Date.now() - t0) / 1000).toFixed(0).padStart(4) + "s";
-await page.goto(`${url}/?backend=${backend}&precision=fp32&lowmem=${arg("lowmem", "1")}#feed`, { waitUntil: "load" });
+await page.goto(`${url}/?${arg("q","")}&backend=${backend}&precision=fp32&lowmem=${arg("lowmem", "1")}#feed`, { waitUntil: "load" });
 await page.waitForFunction(() => window.__feed?.engine, null, { timeout: 60000 });
 console.log(el(), "feed mounted; geometry", JSON.stringify(await page.evaluate(() => ({ g: window.__feed.geometry, n: window.__feed.store.items.length, h: window.__feed.layout.height }))));
 
