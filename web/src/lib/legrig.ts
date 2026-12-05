@@ -459,12 +459,18 @@ const cache = new Map<string, Float32Array>();
 export function legMask(spec: MaskSpec): Float32Array {
   const k = maskKey(spec);
   let m = cache.get(k);
-  if (!m) { m = renderLegMask(spec); cache.set(k, m); }
+  if (!m) {
+    m = renderLegMask(spec);
+    cache.set(k, m);
+    // the endless feed keeps inventing new poses: forget the oldest silhouettes (cards keep their own reference)
+    if (cache.size > CACHE_MAX) for (const old of cache.keys()) { cache.delete(old); if (cache.size <= CACHE_MAX * 0.85) break; }
+  }
   return m;
 }
+const CACHE_MAX = 900;
 
 /** Camera angles that stay readable (the Python tool samples ±60° / ±10°; the feed uses a calmer subset). */
-const VIEWS: [number, number][] = [[0, 0], [-18, 0], [18, 0], [-32, 3], [32, -3], [10, 6]];
+export const VIEWS: [number, number][] = [[0, 0], [-18, 0], [18, 0], [-32, 3], [32, -3], [10, 6]];
 
 /**
  * The curated pool for the feed: every preset pose × a few camera views (× seeded variations of the pose).  Each entry is

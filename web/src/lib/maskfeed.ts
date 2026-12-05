@@ -10,7 +10,8 @@
  * material / gloss / pattern / style match the words of the description.
  */
 import type { Labels, Vocab } from "./attributes";
-import { POSE_LEG_POSE, pickMask, type Build, type MaskSpec, type ShoeFamily } from "./legrig";
+import { POSE_LEG_POSE, RigError, legMask, pickMask, type Build, type MaskSpec, type ShoeFamily } from "./legrig";
+import { drawEntry, type PoseEntry, type WindowEntry } from "./posestream";
 
 type Rnd = () => number;
 const pick = <T,>(a: readonly T[], rnd: Rnd): T => a[Math.floor(rnd() * a.length)];
@@ -132,7 +133,7 @@ export function randomMaskLabels(v: Vocab, rnd: Rnd): Labels {
  * Pick a pose silhouette for `labels` (which keep what they say about the legs and shoes) and make the leg attributes
  * agree with it.  Missing leg_build / shoe_type are chosen at random and written into the labels.
  */
-export function attachMask(v: Vocab, labels: Labels, rnd: Rnd): { labels: Labels; mask: Float32Array; spec: MaskSpec } {
+export function attachMask(v: Vocab, labels: Labels, rnd: Rnd, pose?: { window: WindowEntry[]; entry?: PoseEntry }): { labels: Labels; mask: Float32Array; spec: MaskSpec } {
   const L: Labels = { global: { ...labels.global }, local: { ...labels.local } };
   let legBuild = L.local.leg_build;
   if (!legBuild || !BUILD_OF_LEG[legBuild]) {
@@ -145,8 +146,28 @@ export function attachMask(v: Vocab, labels: Labels, rnd: Rnd): { labels: Labels
     L.local.shoe_type = shoeType;
     if (has(v, "local", "shoe_presence", "present")) L.local.shoe_presence = "present";
   }
-  const { spec, mask } = pickMask(rnd, BUILD_OF_LEG[legBuild] ?? "athletic", shoeFamilyOf(shoeType));
+  const build = BUILD_OF_LEG[legBuild] ?? "athletic", shoe = shoeFamilyOf(shoeType);
+  const { spec, mask } = pose ? maskFromWindow(rnd, build, shoe, pose.window, pose.entry) : pickMask(rnd, build, shoe);
   const lp = POSE_LEG_POSE[spec.pose];
   if (has(v, "local", "leg_pose", lp)) L.local.leg_pose = lp;
   return { labels: L, mask, spec };
+}
+
+/**
+ * A silhouette from the live pose window (see posestream.ts): `first` if given and valid for this build / shoe, otherwise
+ * weighted draws from the rest of the window; the legacy fixed pool is the last resort.
+ */
+export function maskFromWindow(rnd: Rnd, build: Build, shoe: ShoeFamily, window: WindowEntry[], first?: PoseEntry): { spec: MaskSpec; mask: Float32Array } {
+  const tried = new Set<number>();
+  const tryEntry = (e: PoseEntry) => {
+    if (tried.has(e.k)) return null;
+    tried.add(e.k);
+    const spec: MaskSpec = { pose: e.pose, yaw: e.yaw, pitch: e.pitch, ...(e.jitter ? { jitter: e.jitter } : {}), build, shoe };
+    try { return { spec, mask: legMask(spec) }; } catch (err) { if (!(err instanceof RigError)) throw err; return null; }
+  };
+  const r = (first && tryEntry(first)) || null;
+  if (r) return r;
+  for (let i = 0; i < window.length; i++) { const x = tryEntry(drawEntry(window, rnd)); if (x) return x; }
+  for (const w of window) { const x = tryEntry(w.entry); if (x) return x; }
+  return pickMask(rnd, build, shoe);
 }

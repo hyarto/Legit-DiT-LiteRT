@@ -85,6 +85,7 @@ export class FeedEngine {
     this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "" };
     this.status = this.st;
     document.addEventListener("visibilitychange", this.onVis);
+    store.onReplace = (id) => { this.jobs.delete(id); };
   }
 
   // ------------------------------------------------------------------ observable status
@@ -123,6 +124,7 @@ export class FeedEngine {
 
   setStore(store: FeedStore) {
     this.store = store;
+    store.onReplace = (id) => { this.jobs.delete(id); };
     this.jobs.clear();
     this.wanted = [];
     if (this.refineJob) { this.refineJob.cancelled = true; this.refineJob = null; }

@@ -2,6 +2,8 @@ import { PRESETS, randomLabels, sanitize, type Labels, type Vocab } from "./attr
 import { flavorModel, type FeedFlavor, type Variant } from "./config";
 import type { MaskSpec } from "./legrig";
 import { attachMask, randomMaskLabels } from "./maskfeed";
+import { chooseCandidate, featuresOf, taste, type Feats } from "./foryou";
+import { drawEntry, poseWindow } from "./posestream";
 
 // ------------------------------------------------------------------ items
 export type ItemState = "queued" | "sampling" | "decoding" | "ready" | "error";
@@ -20,6 +22,14 @@ export interface FeedItem {
   /** mask-guided feed: the 96×144 leg-pose silhouette (shared with the mask cache – never mutate) and how it was rendered */
   mask?: Float32Array;
   maskSpec?: MaskSpec;
+  /** stable id for the taste model (feed seed + position) */
+  key: string;
+  /** what the taste model sees: the attributes (+ pose) as unary / pair features */
+  feats: Feats;
+  /** the leg pose of a mask-guided card */
+  pose?: string;
+  /** the user's verdict: 1 liked, -1 not for me */
+  rating?: 1 | -1;
   state: ItemState;
   step: number;
   err?: string;
@@ -65,11 +75,18 @@ const CROPS = [1.5, 1.5, 1.5, 1.34, 1.34, 1.2];
 
 const pretty = (s: string) => s.replace(/_/g, " ");
 
-export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: ThemeId, flavor: FeedFlavor = "plain"): FeedItem {
-  const rnd = mulberry32((feedSeed * 0x9e3779b1 + index * 0x85ebca6b) >>> 0);
+export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: ThemeId, flavor: FeedFlavor = "plain", recent: FeedItem[] = [], salt = 0): FeedItem {
+  const rnd = mulberry32(((feedSeed * 0x9e3779b1 + index * 0x85ebca6b) ^ Math.imul(salt, 0x27d4eb2f)) >>> 0);
   let labels: Labels;
-  if (theme === "mix") labels = flavor !== "plain" ? randomMaskLabels(vocab, rnd) : randomLabels(vocab, rnd);
-  else {
+  // mask-guided feed: the poses evolve with the position – a sliding window over an endless pose stream (posestream.ts)
+  const window = flavor === "mask" ? poseWindow(feedSeed, index) : undefined;
+  let entry: ReturnType<typeof drawEntry> | undefined;
+  if (theme === "mix") {
+    // "For you": candidates scored by the on-device taste model (random while nothing has been rated yet)
+    const gen = (r: () => number) => (flavor !== "plain" ? randomMaskLabels(vocab, r) : randomLabels(vocab, r));
+    const c = chooseCandidate({ vocab, rnd, gen, window, recent: recent.slice(-10).map((i) => i.feats) });
+    labels = c.labels; entry = c.entry;
+  } else {
     const preset = PRESETS.filter((p) => p.name !== "Empty")[theme];
     labels = sanitize(vocab, preset.labels);
     // keep the theme, vary the person / colourway
@@ -79,17 +96,19 @@ export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: T
     };
     vary("local", "skin_tone"); vary("local", "leg_build"); vary("local", "garment_color"); vary("local", "shoe_color"); vary("local", "hosiery_color");
   }
-  // mask-guided: a cached pose silhouette; leg build / shoe / leg pose attributes are made to agree with it
+  // mask-guided: a pose silhouette from the live window; leg build / shoe / leg pose attributes are made to agree with it
   let mask: Float32Array | undefined, maskSpec: MaskSpec | undefined;
-  if (flavor === "mask") ({ labels, mask, spec: maskSpec } = attachMask(vocab, labels, rnd));
+  if (flavor === "mask") ({ labels, mask, spec: maskSpec } = attachMask(vocab, labels, rnd, { window: window!, entry: entry ?? drawEntry(window!, rnd) }));
   // mask-refine model without a silhouette: the leg pose is just another random attribute
   if (flavor === "refine" && !labels.local.leg_pose && vocab.local.leg_pose?.length && rnd() < 0.6) labels.local.leg_pose = vocab.local.leg_pose[Math.floor(rnd() * vocab.local.leg_pose.length)];
   const seed = Math.floor(rnd() * 2147483646) + 1;
   const crop = CROPS[Math.floor(rnd() * CROPS.length)];
   const color = labels.local.garment_color ?? "";
   const title = [color, labels.global.outfit, labels.global.style].filter(Boolean).map(pretty).join(" · ") || "outfit";
+  const pose = maskSpec?.pose;
   return {
     id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", variant: flavorModel(flavor), mask, maskSpec,
+    key: `${feedSeed}:${index}:${salt}`, feats: featuresOf(labels, pose), pose,
     state: "queued", step: 0, rstage: "idle", rstep: 0,
   };
 }
@@ -105,12 +124,72 @@ export class FeedStore {
   snapshot = () => this.version;
   private emit() { this.version++; this.subs.forEach((f) => f()); }
 
+  private salt = 0;
+  /** the engine forgets its (not yet started) job for a card that was replaced */
+  onReplace: ((id: number) => void) | null = null;
+
   append(n: number) {
-    for (let i = 0; i < n; i++) this.items.push(makeItem(this.vocab, this.feedSeed, this.items.length, this.theme, this.flavor));
+    for (let i = 0; i < n; i++) this.items.push(makeItem(this.vocab, this.feedSeed, this.items.length, this.theme, this.flavor, this.items));
     this.emit();
+  }
+
+  /**
+   * "For you": after a rating (or when the taste model changed) the cards that have not started generating are drawn again
+   * from the updated model – same slot / crop, new attributes (and pose).  Returns how many were replaced.
+   */
+  rerollQueued(): number {
+    if (this.theme !== "mix" || !taste.active) return 0;
+    let n = 0;
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.state !== "queued" || it.rating || it.fast || it.hq) continue;
+      const fresh = makeItem(this.vocab, this.feedSeed, i, this.theme, this.flavor, this.items.slice(Math.max(0, i - 10), i), ++this.salt);
+      this.onReplace?.(i);
+      this.items[i] = { ...fresh, crop: it.crop };
+      n++;
+    }
+    if (n) this.emit();
+    return n;
+  }
+
+  /** like / dislike (the same verdict again takes it back) */
+  rate(id: number, y: 1 | -1) {
+    const it = this.items[id];
+    if (!it) return;
+    const next = it.rating === y ? 0 : y;
+    taste.rate(it.key, it.labels, it.pose, next);
+    it.rating = next || undefined;
+    this.emit();
+    this.rerollQueued();
+  }
+  /** opening a card is a weak positive signal */
+  opened(id: number) {
+    const it = this.items[id];
+    if (it && !it.rating) { taste.opened(it.key, it.labels, it.pose); this.rerollQueued(); }
+  }
+  private appending = false;
+  private dead = false;
+  /**
+   * Like `append`, but a couple of cards per task: in the mask-guided feed each new card rasterises its silhouette on the
+   * CPU (~25 ms), so a whole screen at once would be a visible hiccup while scrolling.  One run at a time.
+   */
+  appendSpread(n: number, per = 2) {
+    if (this.appending || this.dead) return;
+    this.appending = true;
+    let left = n;
+    const step = () => {
+      if (this.dead) { this.appending = false; return; }
+      const k = Math.min(per, left);
+      for (let i = 0; i < k; i++) this.items.push(makeItem(this.vocab, this.feedSeed, this.items.length, this.theme, this.flavor, this.items));
+      left -= k;
+      this.emit();
+      if (left > 0) setTimeout(step, 0); else this.appending = false;
+    };
+    step();
   }
   /** Release the object URLs of every picture (the batch is being replaced). */
   revoke() {
+    this.dead = true;
     for (const it of this.items) {
       for (const u of [it.fast, it.hq]) if (u) URL.revokeObjectURL(u);
       it.fast = it.hq = it.hqBlob = undefined;
