@@ -302,7 +302,7 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
       )}
 
       {toast && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-[60] flex justify-center px-4" role="status">
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-[60] sm:bottom-6 flex justify-center px-4" role="status">
           <div className="rounded-full border border-white/10 bg-zinc-900/95 px-4 py-2 text-xs text-white shadow-xl backdrop-blur animate-[pop_.2s_ease-out_both]">{toast}</div>
         </div>
       )}

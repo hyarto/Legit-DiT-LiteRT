@@ -265,3 +265,22 @@ PW_DIR=/path/with/playwright-core node scripts/browser-test.mjs --backend webgpu
 ## License
 
 脚本:Apache-2.0。模型权重沿用上游许可(Legit-DiT;VAE 来自 FLUX.2 klein 4B,Apache-2.0)。
+
+
+## Endless feed: evolving poses + "For you"
+
+**Evolving poses (mask-guided feed).** The feed no longer draws from one fixed pose pool. `web/src/lib/posestream.ts` defines an endless,
+deterministic stream of pose entries (6 preset poses × camera views × seeded variations). A card at position *i* only draws from a sliding
+window of that stream: a new entry joins every 6 cards, 8 are alive at a time, newer ones are favoured, the oldest retire – so the further
+you scroll, the more (new) poses you see and the early ones never come back. Silhouettes of upcoming entries are pre-rendered in idle time,
+new cards are appended a couple at a time (no hiccup), the silhouette cache is capped.
+
+**For you (on-device personalisation).** Long-press a card (right-click on desktop, hover ♥ / 👎 buttons) or open it and tap 👍 / 👎 (keys `L` / `D`).
+`web/src/lib/foryou.ts` learns a logistic model over single attributes *and pairs of key attributes* (colour × shoe, style × hosiery,
+pose × shoe …) from the rating history (saved in `localStorage`, never uploaded; opening a card for 2 s is a weak like). Every new card is
+chosen among 36 candidates – fresh random ones and block-wise crossovers/mutations of liked cards – by `p(like) + novelty − repeat penalty`
+with a softmax draw and an exploration rate that shrinks with ratings. Cards that have not started generating are redrawn after each rating.
+🎯 Taste (feed bar / Settings) shows the learned likes / dislikes and can reset the model.
+
+Checks: `node web/scripts/foryou-sim.mjs` (offline: pose-window turnover; simulated user whose like-rate goes 8 % → ~77 %) and
+`web/scripts/foryou-ui-test.mjs` (headless Chromium, desktop + touch: long-press menu, viewer buttons, redraw, scrolling).
