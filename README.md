@@ -208,6 +208,8 @@ PW_DIR=... node scripts/feed-scroll-test.mjs                                    
 * **安装**:带 manifest + 图标(any / maskable / apple-touch),Chromium 系浏览器在页头和设置里出现 *Install*,iOS 在设置里提示"分享 → 添加到主屏幕"。`viewport-fit=cover` + safe-area,安装后全屏(standalone),系统返回键/手势先关闭放大查看而不是退出应用。
 * **Service Worker**(`web/public/sw.js`,手写,无构建依赖):缓存应用壳(解析 `index.html` 引用的所有资源)、`/wasm/*` LiteRT 运行时、图标;导航请求"网络优先 4 s 超时回退缓存",所以新部署立刻生效、断网也能启动。`/api/*`、跨域(ghproxy / GitHub)和 Range 请求不经过它。长期驻留的已安装应用回到前台时会检查新版本并弹出 *Reload* 提示。
 * **离线模型**:权重由页面自己下载、校验并存入 Cache Storage(按 sha256 为 key,换了权重自动更新、不会重复下载)。设置 → *App & offline* 里可一键 *Save feed essentials*(cfg4 + TAEF2,约 249 MB)或单独保存/删除每个模型,显示占用并可申请持久化存储。`manifest.json` / `attributes.json` 也有本地副本:网络 3 s 内没回应就直接用本地副本启动。
+* **升级只换代码、不重新下载模型**:设置 → *App & offline* 显示当前版本(`v版本 · commit · 构建时间`),有 *Check for updates* / *Update now* / *Repair app code*。检查更新会让 Service Worker 先把新版 `index.html` + 新的带 hash 的 JS/CSS(约 1–2 MB)**完整下载进 shell 缓存**,下载完整后才切换 `index.html`(不会出现装到一半的状态),并多保留上一代的资源,所以还停在旧版的标签页仍能懒加载。打开应用、回到前台、以及常驻时每 20 分钟都会自动检查;有新版时弹出 *Update* 提示、⚙ 上出现小红点,升级后弹一次 “Updated to …(模型保持、未重新下载)”。Service Worker 只会创建/删除 `legit-shell-*` 与 `legit-wasm-*` 缓存,**从不打开模型缓存**(`legit-dit-litert-v1` / `legit-dit-meta-v1`,按 manifest 的 sha256 存放),所以升级前后已保存的模型原样保留。*Repair app code* 清掉并重下应用代码(同样保留模型),用于卡在旧版/损坏的安装。
+> 诚实声明:这条升级路径在沙箱里只做了类型检查与构建;沙箱的 Chromium 缺系统库(libnspr4 等,无 root 装不了),**没有在真实浏览器里跑过升级流程**,请部署后用“先装旧版 → 再部署 → Settings → Check for updates”实测一次。
 * **无尽流不再有超分**:点开图片只做 8 步重生成(同 seed),这就是最终图,保存为无损 PNG。
 
 ```bash
