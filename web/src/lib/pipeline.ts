@@ -1,5 +1,5 @@
 import { loadLiteRt, loadAndCompile, Tensor, isWebGPUSupported, type CompiledModel } from "@litertjs/core";
-import { loadWeights, type Manifest, type Progress } from "./assets";
+import { ditIo, loadWeights, type Manifest, type Progress } from "./assets";
 import { DECODER_FILES, DEFAULT_DECODER, DIT_FILE, WASM_BASE, WASM_CDN, type DecoderKind, type Variant } from "./config";
 import { onehot, type Labels, type Vocab } from "./attributes";
 
@@ -134,7 +134,18 @@ export class Pipeline {
   precision: "fp16" | "fp32" = "fp16";
   log: (msg: string) => void = () => {};
 
-  constructor(public manifest: Manifest, public vocab: Vocab) {}
+  /** vocabulary of the mask-refine students (`attributes-maskrefine.json`); null = this release has none → they share `vocab` */
+  maskVocab: Vocab | null = null;
+
+  constructor(public manifest: Manifest, public vocab: Vocab, maskVocab: Vocab | null = null) { this.maskVocab = maskVocab; }
+
+  /** I/O spec + vocabulary of a Studio variant (the mask-refine students have their own one-hot sizes). */
+  specFor(variant: Variant) {
+    const mask = variant === "maskrefine" && !!this.maskVocab;
+    if (variant === "maskrefine" && !mask && this.manifest.dit_variants?.maskrefine?.attributes)
+      throw new Error("The mask-refine vocabulary (attributes-maskrefine.json) has not been loaded – check the connection / download source and retry.");
+    return { io: mask ? ditIo(this.manifest, "maskrefine") : this.manifest.dit, vocab: mask ? this.maskVocab! : this.vocab };
+  }
 
   async compile(bytes: Uint8Array, choice: BackendChoice, label: string): Promise<Loaded> {
     await ensureRuntime();
@@ -248,11 +259,11 @@ export class Pipeline {
     o.onLoad?.("DiT");
     await this.ensureDit(o.variant, choice, o.onProgress);
     if (keepDec) { o.onLoad?.(kind === "taef2" ? "TAEF2 decoder" : "VAE decoder"); await this.ensureDecoder(choice, o.onProgress, kind); }
-    const io = this.manifest.dit;
+    const { io, vocab } = this.specFor(o.variant);
     const [, H, W, C] = io.latent_nhwc;
     const [, MH, MW] = io.pose_mask_nhwc;
-    const gOne = onehot(this.vocab, "global", o.labels.global, io.global_onehot[2]);
-    const lOne = onehot(this.vocab, "local", o.labels.local, io.local_onehot[2]);
+    const gOne = onehot(vocab, "global", o.labels.global, io.global_onehot[2]);
+    const lOne = onehot(vocab, "local", o.labels.local, io.local_onehot[2]);
     const hasMask = !!o.mask && o.mask.some((v) => v > 0);
     const mask = hasMask ? o.mask! : new Float32Array(MH * MW);
     const steps = io.sampling.steps;

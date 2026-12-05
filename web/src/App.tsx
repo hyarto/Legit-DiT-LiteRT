@@ -3,7 +3,7 @@ import { Feed } from "./components/Feed";
 import type { FeedItem } from "./lib/feed";
 import { clearWeightCache, fetchJson, getCachedJson, type Manifest, type Progress } from "./lib/assets";
 import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
-import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, type DecoderKind, type Variant } from "./lib/config";
+import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, DIT_FILE, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 import { OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
@@ -16,6 +16,8 @@ const mb = (n: number) => (n / 1e6).toFixed(0);
 export default function App() {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [vocab, setVocab] = useState<Vocab | null>(null);
+  /** the mask-refine students' own vocabulary (Feather Mix V2); null while loading / when the release has none */
+  const [maskVocab, setMaskVocab] = useState<Vocab | null>(null);
   const [bootErr, setBootErr] = useState<string | null>(null);
   const [gpu, setGpu] = useState<{ ok: boolean; reason?: string; f16?: boolean; adapter?: string } | null>(null);
 
@@ -56,6 +58,9 @@ export default function App() {
         const p = new Pipeline(m, v); p.log = log; pipe.current = p;
         setManifest(m); setVocab(v);
         setLabels((l) => sanitize(v, l));
+        // the mask-refine students ship their own vocabulary; load it next to the main one (feed mask mode + Studio mask-refine)
+        const mf = m.dit_variants?.maskrefine?.attributes ?? m.files[DIT_FILE.maskrefine]?.attributes;
+        if (mf) fetchJson<Vocab>(mf).then((mv) => { p.maskVocab = mv; setMaskVocab(mv); }).catch((e) => log(`mask-refine vocabulary unavailable: ${e instanceof Error ? e.message : e}`));
       };
       // Installed / returning visitors: the last good manifest is kept on the device.  If the network has not answered after
       // 3 s (blocked host, flaky link) start from that copy; the network attempt carries on and refreshes the copy for next time.
@@ -120,6 +125,14 @@ export default function App() {
     (window as any).__legit = { generate, pipe: () => pipe.current, setLabels, setVariant, setChoice, setDecoder, setPrecision, setLowMemory, logs: () => logs };
   });
 
+  /** the vocabulary the Studio's attribute controls use: the mask-refine students have their own */
+  const studioVocab = variant === "maskrefine" && maskVocab ? maskVocab : vocab;
+  const changeVariant = useCallback((v: Variant) => {
+    setVariant(v);
+    const target = v === "maskrefine" && maskVocab ? maskVocab : vocab;
+    if (target) setLabels((l) => sanitize(target, l));
+  }, [maskVocab, vocab]);
+
   const setField = (g: "global" | "local", f: string, val: string) =>
     setLabels((l) => { const n = { ...l[g] }; if (val) n[f] = val; else delete n[f]; return { ...l, [g]: n }; });
 
@@ -140,12 +153,15 @@ export default function App() {
   }, []);
 
   const openInStudio = useCallback((it: FeedItem) => {
-    setLabels(it.labels); setSeed(it.seed); setVariant("original");
+    // a mask-guided feed card goes back as mask-refine + its pose silhouette; a plain one as the original student
+    const asMask = !!it.mask && !!maskVocab;
+    setLabels(it.labels); setSeed(it.seed); setVariant(asMask ? "maskrefine" : "original");
+    if (asMask) setTimeout(() => maskRef.current?.load(it.mask!), 0);
     switchMode("studio");
     window.scrollTo(0, 0);
-  }, [switchMode]);
+  }, [switchMode, maskVocab]);
 
-  const localFields = useMemo(() => (vocab ? sortedFields(vocab, "local") : []), [vocab]);
+  const localFields = useMemo(() => (studioVocab ? sortedFields(studioVocab, "local") : []), [studioVocab]);
   const groups = useMemo(() => {
     const used = new Set<string>();
     const gs = GROUPS.map((g) => { const f = localFields.filter(g.match); f.forEach((x) => used.add(x)); return { title: g.title, fields: f }; });
@@ -205,7 +221,7 @@ export default function App() {
       )}
 
       {feedSeen && manifest && vocab && pipe.current && (
-        <Feed manifest={manifest} vocab={vocab} pipe={pipe.current} active={mode === "feed"} choice={choice} precision={precision}
+        <Feed manifest={manifest} vocab={vocab} maskVocab={maskVocab} pipe={pipe.current} active={mode === "feed"} choice={choice} precision={precision}
           lowMemory={lowMemory} log={log} onStudio={openInStudio} />
       )}
       {mode === "feed" && !manifest && !bootErr && <p className="mt-10 text-center text-sm text-zinc-500">Loading manifest…</p>}
@@ -226,7 +242,7 @@ export default function App() {
               <span className="label">Model</span>
               <div className="flex gap-2">
                 {(["original", "maskrefine"] as Variant[]).map((v) => (
-                  <button key={v} onClick={() => setVariant(v)} className={`chip flex-1 py-2 text-sm ${variant === v ? "chip-on" : ""}`}>
+                  <button key={v} onClick={() => changeVariant(v)} className={`chip flex-1 py-2 text-sm ${variant === v ? "chip-on" : ""}`}>
                     {v === "original" ? "Original CFG 8" : "Mask-refine CFG 8"}
                   </button>
                 ))}
@@ -286,17 +302,17 @@ export default function App() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white">Attributes</h2>
               <div className="flex flex-wrap gap-1.5 text-xs">
-                {PRESETS.map((p) => <button key={p.name} className="chip" onClick={() => vocab && setLabels(sanitize(vocab, p.labels))}>{p.name}</button>)}
-                <button className="chip" onClick={() => vocab && setLabels(randomLabels(vocab))}>🎲 Random</button>
+                {PRESETS.map((p) => <button key={p.name} className="chip" onClick={() => studioVocab && setLabels(sanitize(studioVocab, p.labels))}>{p.name}</button>)}
+                <button className="chip" onClick={() => studioVocab && setLabels(randomLabels(studioVocab))}>🎲 Random</button>
               </div>
             </div>
-            {!vocab ? <p className="text-sm text-zinc-500">Loading vocabulary…</p> : (
+            {!studioVocab ? <p className="text-sm text-zinc-500">Loading vocabulary…</p> : (
               <div className="space-y-4">
                 <div>
                   <h3 className="mb-2 text-xs font-semibold text-fuchsia-300">Global</h3>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                    {sortedFields(vocab, "global").map((f) => (
-                      <Select key={f} name={f} values={vocab.global[f]} value={labels.global[f] ?? ""} onChange={(v) => setField("global", f, v)} />
+                    {sortedFields(studioVocab, "global").map((f) => (
+                      <Select key={f} name={f} values={studioVocab.global[f]} value={labels.global[f] ?? ""} onChange={(v) => setField("global", f, v)} />
                     ))}
                   </div>
                 </div>
@@ -306,7 +322,7 @@ export default function App() {
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                       {g.fields.map((f) => (
                         <div key={f} className={f === "garment_description" ? "col-span-2 sm:col-span-3" : ""}>
-                          <Select name={f} values={vocab.local[f]} value={labels.local[f] ?? ""} onChange={(v) => setField("local", f, v)} />
+                          <Select name={f} values={studioVocab.local[f]} value={labels.local[f] ?? ""} onChange={(v) => setField("local", f, v)} />
                         </div>
                       ))}
                     </div>

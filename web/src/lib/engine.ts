@@ -10,9 +10,9 @@
  * most important, so a refine job started from the viewer pre-empts the background feed at step granularity
  * without losing any already-computed step of the feed image that was in flight.
  */
-import { loadWeights, type Manifest } from "./assets";
+import { ditIo, loadWeights, type DitIo, type Manifest } from "./assets";
 import { onehot, type Vocab } from "./attributes";
-import { DECODER_FILES, FEED_DIT_FILE, FEED_STEPS, HQ_FILES, HQ_STEPS, type HqKind } from "./config";
+import { DECODER_FILES, FEED_STEPS, HQ_STEPS, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind } from "./config";
 import type { FeedItem, FeedStore } from "./feed";
 import { imageDataToBlob, toUnit, unitToImageData } from "./image";
 import { Pipeline, assertAlive, ensureRuntime, flowSchedule, gaussianNoise, timeFeatures, webgpuUsable, type Backend, type BackendChoice, type Loaded } from "./pipeline";
@@ -32,7 +32,7 @@ export interface EngineStatus {
   busy: string;
 }
 
-interface Sampler { x: Float32Array; i: number; times: Float32Array; gOne: Float32Array; lOne: Float32Array; seed: number }
+interface Sampler { x: Float32Array; i: number; times: Float32Array; gOne: Float32Array; lOne: Float32Array; seed: number; mask?: Float32Array }
 interface FeedJob extends Sampler { item: FeedItem; fails: number }
 interface RefineJob extends Sampler { id: number; cancelled: boolean; stage: "sampling" | "decoding" }
 interface Atom { name: string; kind: "feed" | "refine" | "compile" | "core"; run: () => Promise<void>; job?: FeedJob | RefineJob; key?: Key }
@@ -60,6 +60,8 @@ export class FeedEngine {
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private doneTimes: number[] = [];
   private zeroMask: Float32Array;
+  /** I/O spec of the feed students (the mask-refine ones have bigger one-hot tables than the original ones) */
+  private io: DitIo;
   private backend: Backend = "wasm";
   private st: EngineStatus;
   status: EngineStatus;
@@ -72,11 +74,14 @@ export class FeedEngine {
     private store: FeedStore,
     private choice: BackendChoice,
     hqKind: HqKind,
+    /** `plain` = original students, no mask;  `mask` = Feather Mix V2 students guided by each card's pose silhouette */
+    readonly flavor: FeedFlavor = "plain",
   ) {
-    const [, MH, MW] = manifest.dit.pose_mask_nhwc;
+    this.io = ditIo(manifest, feedVariantKey(flavor));
+    const [, MH, MW] = this.io.pose_mask_nhwc;
     this.zeroMask = new Float32Array(MH * MW);
     const m = (): ModelInfo => ({ state: "idle", loaded: 0, total: 0 });
-    if (hqKind === "cfg8" && !manifest.files[HQ_FILES.cfg8]) hqKind = "cfg4";
+    if (hqKind === "cfg8" && !manifest.files[hqFile(flavor, "cfg8")]) hqKind = "cfg4";
     this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "" };
     this.status = this.st;
     document.addEventListener("visibilitychange", this.onVis);
@@ -150,7 +155,7 @@ export class FeedEngine {
   }
 
   setHqKind(kind: HqKind) {
-    if (kind === this.st.hqKind || (kind === "cfg8" && !this.manifest.files[HQ_FILES.cfg8])) return;
+    if (kind === this.st.hqKind || (kind === "cfg8" && !this.manifest.files[hqFile(this.flavor, "cfg8")])) return;
     if (this.st.hqKind === "cfg8") this.freeModel("hq");
     delete this.loaded.hq; delete this.bytes.hq; delete this.dl.hq;
     this.st.hqKind = kind;
@@ -189,7 +194,7 @@ export class FeedEngine {
 
   // ------------------------------------------------------------------ models
   private fileOf(k: Key): string {
-    return k === "fast" ? FEED_DIT_FILE : k === "dec" ? DECODER_FILES.taef2 : HQ_FILES[this.st.hqKind];
+    return k === "fast" ? feedFile(this.flavor) : k === "dec" ? DECODER_FILES.taef2 : hqFile(this.flavor, this.st.hqKind);
   }
 
   /** hq with cfg4 is the very same compiled model as `fast` (cfg4 supports 4 and 8 steps). */
@@ -245,7 +250,7 @@ export class FeedEngine {
 
   private async _init() {
     this.st.phase = "loading"; this.st.err = undefined; this.emit(true);
-    if (!this.manifest.files[FEED_DIT_FILE]) throw new Error(`The release has no ${FEED_DIT_FILE} (4-step student) – feed mode needs it.`);
+    if (!this.manifest.files[feedFile(this.flavor)]) throw new Error(`The release has no ${feedFile(this.flavor)} (4-step student) – feed mode needs it.`);
     if (!this.manifest.files[DECODER_FILES.taef2]) throw new Error(`The release has no ${DECODER_FILES.taef2} (TAEF2) – feed mode needs it.`);
     await ensureRuntime();
     const g = await webgpuUsable();
@@ -316,9 +321,10 @@ export class FeedEngine {
   }
 
   private sampler(it: FeedItem, steps: number): Sampler {
-    const [, H, W, C] = this.manifest.dit.latent_nhwc;
-    const io = this.manifest.dit;
+    const io = this.io;
+    const [, H, W, C] = io.latent_nhwc;
     return {
+      mask: this.flavor === "mask" ? it.mask : undefined,
       x: gaussianNoise(H * W * C, it.seed), i: 0, seed: it.seed,
       times: flowSchedule(steps, io.sampling.shift),
       gOne: onehot(this.vocab, "global", it.labels.global, io.global_onehot[2]),
@@ -327,7 +333,7 @@ export class FeedEngine {
   }
 
   private async ditStep(l: Loaded, s: Sampler, what: string) {
-    const io = this.manifest.dit;
+    const io = this.io;
     const [, H, W, C] = io.latent_nhwc;
     const [, MH, MW] = io.pose_mask_nhwc;
     const t = s.times[s.i], dt = Math.fround(s.times[s.i] - s.times[s.i + 1]);
@@ -337,8 +343,8 @@ export class FeedEngine {
       step_feat: [timeFeatures(dt), [1, 256]],
       global_onehot: [s.gOne, io.global_onehot],
       local_onehot: [s.lOne, io.local_onehot],
-      pose_mask: [this.zeroMask, [1, MH, MW, 1]],
-      pose_present: [new Float32Array([0]), [1]],
+      pose_mask: [s.mask ?? this.zeroMask, [1, MH, MW, 1]],
+      pose_present: [new Float32Array([s.mask ? 1 : 0]), [1]],
     });
     if (l.backend === "webgpu") assertAlive(v, `${what} step ${s.i + 1}`, l.precision);
     for (let k = 0; k < s.x.length; k++) {
@@ -350,7 +356,7 @@ export class FeedEngine {
 
   private async decode(x: Float32Array): Promise<{ img: Float32Array; w: number; h: number }> {
     const dec = this.loaded.dec!;
-    const [, H, W, C] = this.manifest.dit.latent_nhwc;
+    const [, H, W, C] = this.io.latent_nhwc;
     const img = await this.pipe.run(dec, { latent: [x, [1, H, W, C]] });
     if (dec.backend === "webgpu") assertAlive(img, "TAEF2 decoder", dec.precision);
     for (let i = 0; i < img.length; i++) if (!Number.isFinite(img[i])) throw new Error(`TAEF2 decoder: NaN/Inf (${dec.backend}, ${dec.precision})`);

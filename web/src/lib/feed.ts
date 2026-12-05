@@ -1,4 +1,7 @@
 import { PRESETS, randomLabels, sanitize, type Labels, type Vocab } from "./attributes";
+import type { FeedFlavor } from "./config";
+import type { MaskSpec } from "./legrig";
+import { attachMask, randomMaskLabels } from "./maskfeed";
 
 // ------------------------------------------------------------------ items
 export type ItemState = "queued" | "sampling" | "decoding" | "ready" | "error";
@@ -12,6 +15,9 @@ export interface FeedItem {
   crop: number;
   title: string;
   tint: string;
+  /** mask-guided feed: the 96×144 leg-pose silhouette (shared with the mask cache – never mutate) and how it was rendered */
+  mask?: Float32Array;
+  maskSpec?: MaskSpec;
   state: ItemState;
   step: number;
   err?: string;
@@ -57,10 +63,10 @@ const CROPS = [1.5, 1.5, 1.5, 1.34, 1.34, 1.2];
 
 const pretty = (s: string) => s.replace(/_/g, " ");
 
-export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: ThemeId): FeedItem {
+export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: ThemeId, flavor: FeedFlavor = "plain"): FeedItem {
   const rnd = mulberry32((feedSeed * 0x9e3779b1 + index * 0x85ebca6b) >>> 0);
   let labels: Labels;
-  if (theme === "mix") labels = randomLabels(vocab, rnd);
+  if (theme === "mix") labels = flavor === "mask" ? randomMaskLabels(vocab, rnd) : randomLabels(vocab, rnd);
   else {
     const preset = PRESETS.filter((p) => p.name !== "Empty")[theme];
     labels = sanitize(vocab, preset.labels);
@@ -71,12 +77,15 @@ export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: T
     };
     vary("local", "skin_tone"); vary("local", "leg_build"); vary("local", "garment_color"); vary("local", "shoe_color"); vary("local", "hosiery_color");
   }
+  // mask-guided: a cached pose silhouette; leg build / shoe / leg pose attributes are made to agree with it
+  let mask: Float32Array | undefined, maskSpec: MaskSpec | undefined;
+  if (flavor === "mask") ({ labels, mask, spec: maskSpec } = attachMask(vocab, labels, rnd));
   const seed = Math.floor(rnd() * 2147483646) + 1;
   const crop = CROPS[Math.floor(rnd() * CROPS.length)];
   const color = labels.local.garment_color ?? "";
   const title = [color, labels.global.outfit, labels.global.style].filter(Boolean).map(pretty).join(" · ") || "outfit";
   return {
-    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48",
+    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", mask, maskSpec,
     state: "queued", step: 0, rstage: "idle", rstep: 0,
   };
 }
@@ -86,14 +95,14 @@ export class FeedStore {
   items: FeedItem[] = [];
   version = 0;
   private subs = new Set<() => void>();
-  constructor(readonly vocab: Vocab, readonly feedSeed: number, readonly theme: ThemeId) {}
+  constructor(readonly vocab: Vocab, readonly feedSeed: number, readonly theme: ThemeId, readonly flavor: FeedFlavor = "plain") {}
 
   subscribe = (cb: () => void) => { this.subs.add(cb); return () => { this.subs.delete(cb); }; };
   snapshot = () => this.version;
   private emit() { this.version++; this.subs.forEach((f) => f()); }
 
   append(n: number) {
-    for (let i = 0; i < n; i++) this.items.push(makeItem(this.vocab, this.feedSeed, this.items.length, this.theme));
+    for (let i = 0; i < n; i++) this.items.push(makeItem(this.vocab, this.feedSeed, this.items.length, this.theme, this.flavor));
     this.emit();
   }
   /** Release the object URLs of every picture (the batch is being replaced). */

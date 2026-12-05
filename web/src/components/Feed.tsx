@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Manifest } from "../lib/assets";
 import type { Vocab } from "../lib/attributes";
-import { HQ_FILES, PREFETCH_SCREENS, PREFETCH_SCREENS_WASM, type HqKind } from "../lib/config";
+import { PREFETCH_SCREENS, PREFETCH_SCREENS_WASM, feedFile, hqFile, type FeedFlavor, type HqKind } from "../lib/config";
+import { getFeedSettings, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
+import { prewarmMasks } from "../lib/legrig";
 import { FeedEngine, type EngineStatus, type Key } from "../lib/engine";
 import { FeedStore, THEMES, bestUrl, geometry, masonry, quality, type FeedItem, type ThemeId } from "../lib/feed";
 import type { BackendChoice, Pipeline } from "../lib/pipeline";
@@ -10,6 +12,8 @@ import { Crossfade, Viewer } from "./Viewer";
 interface Props {
   manifest: Manifest;
   vocab: Vocab;
+  /** the mask-refine students' vocabulary (null until loaded / not in the release) */
+  maskVocab: Vocab | null;
   pipe: Pipeline;
   active: boolean;
   choice: BackendChoice;
@@ -22,10 +26,15 @@ interface Props {
 const mb = (n: number) => (n / 1e6).toFixed(0);
 const newSeed = () => Math.floor(Math.random() * 1e9) + 1;
 
-export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemory, log, onStudio }: Props) {
+export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precision, lowMemory, log, onStudio }: Props) {
+  // Settings → Endless feed → mask guidance: Feather Mix V2 students + a pre-rendered leg-pose silhouette per card
+  const fset = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
+  const maskAvailable = !!maskVocab && !!manifest.files[feedFile("mask")];
+  const flavor: FeedFlavor = fset.mask && maskAvailable ? "mask" : "plain";
+  const feedVocab = flavor === "mask" ? maskVocab! : vocab;
   const [theme, setTheme] = useState<ThemeId>("mix");
-  const [store, setStore] = useState(() => new FeedStore(vocab, newSeed(), "mix"));
-  const [hqKind, setHqKind] = useState<HqKind>(lowMemory || !manifest.files[HQ_FILES.cfg8] ? "cfg4" : "cfg8");
+  const [store, setStore] = useState(() => new FeedStore(feedVocab, newSeed(), "mix", flavor));
+  const [hqKind, setHqKind] = useState<HqKind>(lowMemory || !manifest.files[hqFile(flavor, "cfg8")] ? "cfg4" : "cfg8");
   const [engine, setEngine] = useState<FeedEngine | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [hud, setHud] = useState(false);
@@ -47,8 +56,18 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
     pipe.dispose();
     pipe.precision = precision;
     let eng = engineRef.current;
+    let hq = hqKind;
+    if ((eng && eng.flavor !== flavor) || storeRef.current.flavor !== flavor) {
+      // the mask setting changed: other models, other vocabulary, other kind of cards → fresh engine and batch
+      eng?.dispose(); eng = null; engineRef.current = null; setEngine(null);
+      const s = new FeedStore(feedVocab, newSeed(), "mix", flavor);
+      storeRef.current.revoke(); storeRef.current = s;
+      setOpenId(null); setTheme("mix"); setStore(s);
+      savedScroll.current = 0; window.scrollTo({ top: 0 });
+      if (!manifest.files[hqFile(flavor, "cfg8")] && hqKind === "cfg8") { hq = "cfg4"; setHqKind("cfg4"); }
+    }
     if (!eng) {
-      eng = new FeedEngine(pipe, manifest, vocab, storeRef.current, choice, hqKind);
+      eng = new FeedEngine(pipe, manifest, feedVocab, storeRef.current, choice, hq, flavor);
       eng.log = log;
       engineRef.current = eng;
       setEngine(eng);
@@ -57,9 +76,16 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
     eng.init().catch((e) => log(`feed init failed: ${e instanceof Error ? e.message : e}`));
     return () => { eng?.pause(true); eng?.release(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+  }, [active, flavor]);
 
   useEffect(() => () => { engineRef.current?.dispose(); engineRef.current = null; }, []);
+
+  // pre-render the pose pool (every cached pose × view for the common builds / shoes) in idle slices, so cards never wait for the CPU rasteriser
+  useEffect(() => {
+    if (!active || flavor !== "mask") return;
+    const w = prewarmMasks(["athletic", "slim", "curvy"], ["sneaker", "flat", "heel", "boot"]);
+    return w.cancel;
+  }, [active, flavor]);
   useEffect(() => { engine?.setHqKind(hqKind); }, [engine, hqKind]);
 
   // ------------------------------------------------------------ viewport
@@ -139,13 +165,13 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
 
   // ------------------------------------------------------------ actions
   const restart = useCallback((t: ThemeId, seed = newSeed()) => {
-    const s = new FeedStore(vocab, seed, t);
+    const s = new FeedStore(feedVocab, seed, t, flavor);
     storeRef.current.revoke(); // the old batch is gone – free its pictures
     setOpenId(null); setTheme(t); setStore(s);
     engineRef.current?.setStore(s);
     savedScroll.current = 0;
     window.scrollTo({ top: 0 });
-  }, [vocab]);
+  }, [feedVocab, flavor]);
 
   useEffect(() => { (window as any).__feed = { store, engine, status, geometry: g, layout }; });
 
@@ -172,6 +198,13 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
               <button key={String(t.id)} className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${theme === t.id ? "chip-on" : ""}`} onClick={() => restart(t.id)}>{t.name}</button>
             ))}
             <button className="chip shrink-0 whitespace-nowrap py-1.5 text-sm" onClick={() => restart(theme)} title="new random batch">🎲 Shuffle</button>
+            <button
+              className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${flavor === "mask" ? "chip-on" : ""} ${maskAvailable ? "" : "opacity-40"}`}
+              disabled={!maskAvailable}
+              aria-pressed={flavor === "mask"}
+              onClick={() => setFeedSettings({ mask: !fset.mask })}
+              title={maskAvailable ? "Mask-guided feed: Feather Mix V2 students + a leg-pose silhouette per card (also in Settings)" : "The release has no mask-refine feed model"}
+            >🦵 Mask guide</button>
           </div>
           <span className="hidden whitespace-nowrap text-xs text-zinc-500 lg:inline">{g.cols} cols · {g.perScreen} cards / screen</span>
           <button className="chip shrink-0 whitespace-nowrap py-1.5 text-xs" onClick={() => setHud((v) => !v)} aria-label="feed engine status">
@@ -189,7 +222,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
           </div>
         </div>
       )}
-      {status.phase === "loading" && <LoadBanner s={status} />}
+      {status.phase === "loading" && <LoadBanner s={status} flavor={flavor} />}
 
       <div ref={wrapRef} className="relative mx-auto w-full max-w-[1800px]" style={{ height: layout.height }}>
         {visible.map((i) => {
@@ -198,7 +231,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
         })}
       </div>
 
-      {hud && <Hud s={status} g={g} hqKind={hqKind} setHqKind={setHqKind} manifest={manifest} n={n} onClose={() => setHud(false)} />}
+      {hud && <Hud s={status} g={g} hqKind={hqKind} setHqKind={setHqKind} manifest={manifest} flavor={flavor} n={n} onClose={() => setHud(false)} />}
 
       {open && engine && (
         <Viewer item={open} engine={engine} onClose={() => setOpenId(null)} onPrev={readyIds(-1)} onNext={readyIds(1)} onStudio={(it) => { setOpenId(null); onStudio(it); }} />
@@ -247,7 +280,7 @@ function Card({ it, p, onOpen }: { it: FeedItem; p: { x: number; y: number; w: n
 }
 
 // ---------------------------------------------------------------- banners / HUD
-function LoadBanner({ s }: { s: EngineStatus }) {
+function LoadBanner({ s, flavor }: { s: EngineStatus; flavor: FeedFlavor }) {
   const parts = (["fast", "dec"] as Key[]).map((k) => ({ k, m: s.models[k] }));
   return (
     <div className="mx-auto mt-4 max-w-xl px-4">
@@ -255,7 +288,7 @@ function LoadBanner({ s }: { s: EngineStatus }) {
         <div className="mb-2 font-medium text-white">Loading the feed models…</div>
         {parts.map(({ k, m }) => (
           <div key={k} className="mb-1.5 text-[11px] text-zinc-400">
-            <div className="flex justify-between"><span>{k === "fast" ? "4-step DiT (cfg4)" : "TAEF2 decoder"}</span>
+            <div className="flex justify-between"><span>{k === "fast" ? `4-step DiT (${flavor === "mask" ? "mask-refine cfg4" : "cfg4"})` : "TAEF2 decoder"}</span>
               <span>{m.state === "downloading" ? `${mb(m.loaded)}/${mb(m.total)} MB` : m.state === "compiling" ? "compiling…" : m.state === "ready" ? "ready" : m.state === "downloaded" ? "downloaded" : m.state === "error" ? "error" : "…"}</span></div>
             <div className="h-1 overflow-hidden rounded bg-white/10"><div className="h-full bg-violet-400 transition-all" style={{ width: `${m.state === "ready" || m.state === "compiling" ? 100 : (m.loaded / Math.max(m.total, 1)) * 100}%` }} /></div>
           </div>
@@ -266,8 +299,8 @@ function LoadBanner({ s }: { s: EngineStatus }) {
   );
 }
 
-function Hud({ s, g, hqKind, setHqKind, manifest, n, onClose }: {
-  s: EngineStatus; g: ReturnType<typeof geometry>; hqKind: HqKind; setHqKind: (k: HqKind) => void; manifest: Manifest; n: number; onClose: () => void;
+function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, onClose }: {
+  s: EngineStatus; g: ReturnType<typeof geometry>; hqKind: HqKind; setHqKind: (k: HqKind) => void; manifest: Manifest; flavor: FeedFlavor; n: number; onClose: () => void;
 }) {
   const row = (k: Key, label: string) => {
     const m = s.models[k];
@@ -289,9 +322,9 @@ function Hud({ s, g, hqKind, setHqKind, manifest, n, onClose }: {
     <div className="fixed inset-x-0 bottom-0 z-40 rounded-t-2xl border border-white/10 bg-zinc-950/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur animate-[sheet_.2s_ease-out_both] sm:inset-x-auto sm:bottom-3 sm:left-3 sm:w-[300px] sm:rounded-2xl sm:pb-3">
       <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">Feed engine <button className="chip !py-0" onClick={onClose}>✕</button></div>
       <div className="space-y-1">
-        {row("fast", "4-step DiT · cfg4")}
+        {row("fast", flavor === "mask" ? "4-step DiT · mask-refine cfg4" : "4-step DiT · cfg4")}
         {row("dec", "TAEF2 decoder")}
-        {row("hq", `8-step DiT · ${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
+        {row("hq", `8-step DiT · ${flavor === "mask" ? "mask-refine " : ""}${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
       </div>
       <div className="mt-2 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
         {s.backend ?? "…"} · {s.precision} · {n} cards laid out · {g.cols}×{Math.round(g.perScreen / g.cols)} per screen
@@ -300,7 +333,7 @@ function Hud({ s, g, hqKind, setHqKind, manifest, n, onClose }: {
       <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
         8-step model
         {(["cfg8", "cfg4"] as HqKind[]).map((k) => (
-          <button key={k} disabled={k === "cfg8" && !manifest.files[HQ_FILES.cfg8]} onClick={() => setHqKind(k)} className={`chip !py-0.5 text-[11px] ${hqKind === k ? "chip-on" : ""}`}>{k === "cfg8" ? "cfg8" : "cfg4×8 (less memory)"}</button>
+          <button key={k} disabled={k === "cfg8" && !manifest.files[hqFile(flavor, "cfg8")]} onClick={() => setHqKind(k)} className={`chip !py-0.5 text-[11px] ${hqKind === k ? "chip-on" : ""}`}>{k === "cfg8" ? "cfg8" : "cfg4×8 (less memory)"}</button>
         ))}
       </div>
     </div>

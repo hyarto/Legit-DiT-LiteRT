@@ -1,15 +1,25 @@
 import { candidates, isOffline, setActiveSource } from "./source";
 
-export interface Manifest {
-  files: Record<string, { kind: string; bytes: number; sha256: string; variant?: string }>;
-  dit: {
-    latent_nhwc: number[];
-    pose_mask_nhwc: number[];
-    global_onehot: number[];
-    local_onehot: number[];
-    sampling: { steps: number; shift: number };
-  };
+export interface DitIo {
+  latent_nhwc: number[];
+  pose_mask_nhwc: number[];
+  global_onehot: number[];
+  local_onehot: number[];
+  sampling: { steps: number; shift: number };
+  /** vocabulary file of this variant (only the mask-refine students have their own) */
+  attributes?: string;
 }
+
+export interface Manifest {
+  files: Record<string, { kind: string; bytes: number; sha256: string; variant?: string; attributes?: string; steps?: number }>;
+  /** I/O spec of the original students */
+  dit: DitIo;
+  /** per-variant I/O spec (the mask-refine students have bigger one-hot tables) */
+  dit_variants?: Record<string, DitIo>;
+}
+
+/** I/O spec for a variant key (`original`, `maskrefine`, `maskrefine-cfg4`, …); old releases without `dit_variants` → `dit`. */
+export const ditIo = (m: Manifest, variant: string): DitIo => m.dit_variants?.[variant] ?? m.dit;
 
 export type Progress = (info: { name: string; loaded: number; total: number; phase: "cache" | "download" | "verify" }) => void;
 
