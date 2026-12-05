@@ -6,7 +6,7 @@ import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Lab
 import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, DIT_FILE, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
-import { OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
+import { FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
 import { applyUpdate, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
 import { getSettings } from "./lib/source";
 
@@ -193,7 +193,7 @@ export default function App() {
             {pwa.canInstall && !pwa.installed && <button className="chip whitespace-nowrap !py-1.5 text-xs" onClick={() => void promptInstall()} title="Install as an app">⤓ Install</button>}
             <a className="chip hidden sm:inline-block" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
             <a className="chip hidden sm:inline-block" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights</a>
-            <button className="chip !px-2.5 !py-1.5 text-base leading-none" onClick={() => setSettingsOpen(true)} aria-label="Settings: download source and offline" title="Settings">⚙</button>
+            <button className="chip !px-2.5 !py-1.5 text-base leading-none" onClick={() => setSettingsOpen(true)} aria-label="Settings: feed, download source and offline" title="Settings">⚙</button>
           </nav>
         </div>
         <p className={`mt-1 text-xs text-zinc-400 sm:text-sm ${mode === "feed" ? "hidden sm:block" : "line-clamp-2 sm:line-clamp-none"}`}>{mode === "feed"
@@ -203,6 +203,7 @@ export default function App() {
       {settingsOpen && (
         <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
           <div className="space-y-5">
+            <FeedSettingsSection manifest={manifest} maskReady={!!maskVocab} />
             <OfflineSettings manifest={manifest} />
             <SourceSettings />
             <div className="flex gap-2 text-sm">

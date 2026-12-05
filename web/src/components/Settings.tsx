@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { cachedNames, clearWeightCache, deleteWeight, loadWeights, type Manifest } from "../lib/assets";
-import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
+import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
+import { getFeedSettings, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
+import { MASK_H, MASK_W, POSE_NAMES, legMask, maskToImageData } from "../lib/legrig";
 import { ensureRuntime } from "../lib/pipeline";
 import { getPwa, promptInstall, refreshStorage, requestPersist, subscribePwa } from "../lib/pwa";
 import {
@@ -26,6 +28,67 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
         {children}
       </div>
     </div>
+  );
+}
+
+/** One cached leg-pose silhouette, drawn exactly as it is fed to the mask-refine students. */
+function PoseThumb({ pose }: { pose: (typeof POSE_NAMES)[number] }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const m = legMask({ pose, build: "athletic", shoe: "sneaker", yaw: 0, pitch: 0 });
+        ref.current?.getContext("2d")?.putImageData(maskToImageData(m), 0, 0);
+      } catch { /* a pose that does not fit the crop is simply left blank */ }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [pose]);
+  return (
+    <figure className="m-0 text-center">
+      <canvas ref={ref} width={MASK_W} height={MASK_H} className="mx-auto h-20 w-auto rounded-md border border-white/10 bg-black" />
+      <figcaption className="mt-1 truncate text-[10px] text-zinc-500">{pose.replace(/_/g, " ")}</figcaption>
+    </figure>
+  );
+}
+
+/** Settings → Endless feed: plain (original cfg4, random attributes) or mask-guided (Feather Mix V2 cfg4 + a cached leg-pose silhouette). */
+export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifest | null; maskReady: boolean }) {
+  const fs = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
+  const inRelease = !!manifest?.files[FEED_MASK_DIT_FILE];
+  const available = inRelease && maskReady;
+  const on = fs.mask && available;
+  const choices = [
+    { id: false, title: "Attributes only", desc: "Original cfg4 student, random attributes – the classic feed" },
+    { id: true, title: "Mask-guided", desc: "Mask-refine cfg4 (Feather Mix V2): every card gets a cached leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment" },
+  ];
+  return (
+    <section>
+      <h3 className="label !mb-2">Endless feed</h3>
+      <div className="grid gap-2">
+        {choices.map((c) => {
+          const disabled = c.id && !available;
+          const sel = on === c.id;
+          return (
+            <button key={String(c.id)} disabled={disabled} onClick={() => setFeedSettings({ mask: c.id })}
+              className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-40 ${sel ? "border-fuchsia-400/60 bg-fuchsia-400/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"}`}>
+              <div className="flex items-center gap-2 text-sm font-medium text-white">
+                <span className={`inline-block h-3 w-3 rounded-full border ${sel ? "border-fuchsia-300 bg-fuchsia-400" : "border-zinc-500"}`} />{c.title}
+                {c.id && manifest?.files[FEED_MASK_DIT_FILE] && <span className="text-[11px] font-normal text-zinc-500">· {fmtMb(manifest.files[FEED_MASK_DIT_FILE].bytes)}</span>}
+              </div>
+              <div className="mt-0.5 pl-5 text-[11px] text-zinc-400">{c.desc}</div>
+            </button>
+          );
+        })}
+      </div>
+      {!available && <p className="mt-2 text-[11px] text-amber-300/90">{inRelease ? "Loading the mask-refine vocabulary…" : "This release has no mask-refine feed model."}</p>}
+      {available && (
+        <details className="mt-2" open={on}>
+          <summary className="cursor-pointer text-[11px] text-zinc-400">Pre-rendered pose pool ({POSE_NAMES.length} poses × several camera views × 3 builds × 4 shoe families)</summary>
+          <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">{POSE_NAMES.map((p) => <PoseThumb key={p} pose={p} />)}</div>
+        </details>
+      )}
+      <p className="mt-2 text-[11px] text-zinc-500">Also switchable with the 🦵 button on the feed bar, or <code>?mask=1</code> / <code>?mask=0</code> in the URL. Switching starts a fresh batch.</p>
+    </section>
   );
 }
 
@@ -106,6 +169,7 @@ export function SourceSettings() {
 // ------------------------------------------------------------------ app & offline
 const MODEL_ROWS: { file: string; title: string; note: string }[] = [
   { file: FEED_DIT_FILE, title: "Feed model (cfg4)", note: "endless feed + its 8-step refine" },
+  { file: FEED_MASK_DIT_FILE, title: "Feed model · Mask-refine cfg4", note: "mask-guided endless feed (Feather Mix V2)" },
   { file: DECODER_FILES.taef2, title: "TAEF2 decoder", note: "tiny latent → image decoder (feed + Studio)" },
   { file: DIT_FILE.original, title: "Studio · Original cfg8", note: "best 8-step quality" },
   { file: DIT_FILE.maskrefine, title: "Studio · Mask-refine cfg8", note: "pose-silhouette guidance" },
