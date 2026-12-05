@@ -7,7 +7,7 @@ import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, D
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 import { FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
-import { applyUpdate, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
+import { BUILD, applyUpdate, buildLabel, dismissJustUpdated, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
 import { getSettings } from "./lib/source";
 
 interface Dl { loaded: number; total: number; phase: string }
@@ -194,7 +194,7 @@ export default function App() {
             {pwa.canInstall && !pwa.installed && <button className="chip whitespace-nowrap !py-1.5 text-xs" onClick={() => void promptInstall()} title="Install as an app">⤓ Install</button>}
             <a className="chip hidden sm:inline-block" href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
             <a className="chip hidden sm:inline-block" href={RELEASE_PAGE} target="_blank" rel="noreferrer">Weights</a>
-            <button className="chip !px-2.5 !py-1.5 text-base leading-none" onClick={() => setSettingsOpen(true)} aria-label="Settings: feed, download source and offline" title="Settings">⚙</button>
+            <button className="chip relative !px-2.5 !py-1.5 text-base leading-none" onClick={() => setSettingsOpen(true)} aria-label="Settings: feed, download source and offline" title={pwa.updateReady ? "Settings – a new version is ready" : "Settings"}>⚙{pwa.updateReady && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-fuchsia-400 ring-2 ring-[#0a0a0f]" />}</button>
           </nav>
         </div>
         <p className={`mt-1 text-xs text-zinc-400 sm:text-sm ${mode === "feed" ? "hidden sm:block" : "line-clamp-2 sm:line-clamp-none"}`}>{mode === "feed"
@@ -215,10 +215,15 @@ export default function App() {
         </Sheet>
       )}
 
-      {pwa.updateReady && (
+      {pwa.updateReady ? (
         <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-[70] mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-fuchsia-400/40 bg-zinc-950/95 px-4 py-3 text-sm shadow-2xl backdrop-blur animate-[sheet_.22s_ease-out_both]" role="status">
-          <span className="min-w-0 flex-1 text-zinc-200">A new version is ready.</span>
-          <button className="chip chip-on !py-1.5" onClick={applyUpdate}>Reload</button>
+          <span className="min-w-0 flex-1 text-zinc-200">A new version is ready.<span className="block text-[11px] text-zinc-500">App code only – your saved models stay.</span></span>
+          <button className="chip chip-on !py-1.5" onClick={applyUpdate}>Update</button>
+        </div>
+      ) : pwa.justUpdated && (
+        <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-[70] mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-emerald-400/30 bg-zinc-950/95 px-4 py-3 text-sm shadow-2xl backdrop-blur animate-[sheet_.22s_ease-out_both]" role="status">
+          <span className="min-w-0 flex-1 text-zinc-200">Updated to {buildLabel(BUILD)}.<span className="block text-[11px] text-zinc-500">from {pwa.justUpdated} · saved models were kept, nothing re-downloaded</span></span>
+          <button className="chip !py-1.5" onClick={dismissJustUpdated}>OK</button>
         </div>
       )}
 

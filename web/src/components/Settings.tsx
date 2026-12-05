@@ -4,7 +4,7 @@ import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH
 import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { MASK_H, MASK_W, POSE_NAMES, legMask, maskToImageData } from "../lib/legrig";
 import { ensureRuntime } from "../lib/pipeline";
-import { getPwa, promptInstall, refreshStorage, requestPersist, subscribePwa } from "../lib/pwa";
+import { BUILD, applyUpdate, buildLabel, checkForUpdate, getPwa, promptInstall, refreshStorage, repairApp, requestPersist, subscribePwa } from "../lib/pwa";
 import {
   MIRRORS, getActiveSource, getSettings, normalizeMirror, setSettings, subscribeSource, testMirrors,
   type MirrorResult, type SourceMode,
@@ -194,6 +194,44 @@ const MODEL_ROWS: { file: string; title: string; note: string }[] = [
 ];
 const fmtMb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
 
+
+const ago = (t: number) => { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+
+/** App version + "Check for updates".  An update replaces the app code only – saved models are never touched or re-downloaded. */
+function AppVersion({ savedModels, savedBytes }: { savedModels: number; savedBytes: number }) {
+  const pwa = useSyncExternalStore(subscribePwa, getPwa);
+  const built = BUILD.time ? new Date(BUILD.time).toLocaleString() : null;
+  const status = pwa.checking ? "Checking…"
+    : pwa.updateReady ? "A new version is downloaded and ready."
+    : pwa.lastResult === "offline" ? "Offline – can't check right now."
+    : pwa.lastResult === "error" ? `Couldn't check${pwa.updateError ? `: ${pwa.updateError}` : ""}`
+    : pwa.lastResult === "current" ? "You're on the latest version." : null;
+  return (
+    <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="font-medium text-white">App version <span className="font-normal text-zinc-300">{buildLabel(BUILD)}</span></div>
+          <div className="mt-0.5 text-[11px] text-zinc-500">{built ? `built ${built}` : "development build"}{pwa.lastChecked ? ` · checked ${ago(pwa.lastChecked)}` : ""}</div>
+        </div>
+        {pwa.updateReady
+          ? <button className="chip chip-on shrink-0 !py-1.5 text-sm" onClick={applyUpdate}>Update now</button>
+          : <button className="chip shrink-0 !py-1.5 text-sm" disabled={pwa.checking || pwa.repairing} onClick={() => void checkForUpdate()}>{pwa.checking ? "Checking…" : "Check for updates"}</button>}
+      </div>
+      {status && <p className={`mt-2 text-[11px] ${pwa.updateReady ? "text-fuchsia-300" : pwa.lastResult === "error" ? "text-amber-300" : "text-zinc-400"}`} role="status">{status}</p>}
+      <p className="mt-2 text-[11px] text-zinc-500">
+        Updating only swaps the app code (≈1–2 MB). {savedModels > 0 ? <>Your <b className="text-zinc-300">{savedModels} saved model{savedModels > 1 ? "s" : ""}</b> ({fmtMb(savedBytes)}) stay on this device and are <b className="text-zinc-300">not downloaded again</b>.</> : "Models you save are kept across updates and never downloaded again."}
+        {" "}New versions are looked for automatically when the app opens, comes back to the foreground, and every 20 min.
+      </p>
+      {pwa.swSupported && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+          <button className="chip !py-0.5 text-[11px]" disabled={pwa.repairing || pwa.checking} onClick={() => void repairApp()} title="Re-download the app code only (models are kept) – for an install that looks stuck on an old or broken version">{pwa.repairing ? "Repairing…" : "Repair app code"}</button>
+          <span>re-downloads the app code, keeps your models</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
   const pwa = useSyncExternalStore(subscribePwa, getPwa);
   const [saved, setSaved] = useState<Set<string>>(new Set());
@@ -267,6 +305,9 @@ export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
           <span><span className={`mr-1 inline-block h-2 w-2 rounded-full ${pwa.online ? "bg-emerald-400" : "bg-amber-400"}`} />{pwa.online ? "online" : "offline"}</span>
         </div>
       </div>
+
+
+      <AppVersion savedModels={saved.size} savedBytes={manifest ? [...saved].reduce((a, f) => a + (manifest.files[f]?.bytes ?? 0), 0) : 0} />
 
       <h4 className="label !mb-1.5 mt-4">Models saved on this device</h4>
       {!manifest ? <p className="text-[11px] text-zinc-500">The model list has not loaded yet.</p> : (

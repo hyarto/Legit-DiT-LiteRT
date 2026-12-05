@@ -6,9 +6,15 @@
  *   - icons / manifest
  * What it never touches:
  *   - /api/*, cross-origin requests (ghproxy mirrors, GitHub) and Range requests – the model weights are downloaded, verified
- *     (sha256) and stored by the page itself in Cache Storage ("legit-dit-litert-v1"), not by this worker.
+ *     (sha256) and stored by the page itself in Cache Storage ("legit-dit-litert-v1" + "legit-dit-meta-v1"), not by this worker.
+ *
+ * UPGRADES replace *code only*.  This worker only ever creates / deletes caches named "legit-shell-*" and "legit-wasm-*";
+ * the model caches ("legit-dit-*") are never opened, listed or deleted here, whatever the version.  An upgrade downloads
+ * index.html + the new hashed JS/CSS (≈1–2 MB) into the shell cache *first*, and only then flips index.html to the new
+ * build, so the installed app is never left half-updated – and the previous build's files are kept for one more
+ * generation, so a tab that is still running the old build can keep lazy-loading its chunks until it reloads.
  */
-const SW_VERSION = 2;
+const SW_VERSION = 3;
 const SHELL = "legit-shell-v1";
 const WASM = "legit-wasm-2.6.0";
 const INDEX = new URL("./", self.registration.scope).href;
@@ -19,7 +25,18 @@ const NAV_TIMEOUT_MS = 4000;
 const sameOrigin = (u) => new URL(u).origin === self.location.origin;
 const rel = (u) => new URL(u).pathname.slice(new URL(INDEX).pathname.length); // path below the scope
 
-/** Store index.html and everything it references; drop hashed assets that are no longer referenced; tell the pages. */
+const GEN = new URL("__shell-gen.json", INDEX).href; // {cur: [asset urls], prev: [asset urls]} – which builds' files are kept
+
+async function readGen(cache) {
+  try { const r = await cache.match(GEN); return r ? await r.json() : { cur: [], prev: [] }; } catch { return { cur: [], prev: [] }; }
+}
+
+/**
+ * Store index.html and everything it references.  Resolves to { changed, complete, assets }:
+ *   changed  – the set of referenced assets differs from what the cached index.html referenced (a new build is out)
+ *   complete – every referenced file is in the cache.  A new build is only *activated* (index.html replaced) when it is
+ *              complete, so offline starts never see an index.html whose scripts are missing.
+ */
 async function ingest(res) {
   const cache = await caches.open(SHELL);
   const html = await res.clone().text();
@@ -30,21 +47,39 @@ async function ingest(res) {
       if (u.origin === self.location.origin && !u.pathname.startsWith("/api/") && u.href !== INDEX) { u.hash = ""; urls.add(u.href); }
     } catch { /* not a URL */ }
   }
+  let complete = true;
   for (const u of [...urls, ...EXTRA]) {
     if (await cache.match(u)) continue;
-    try { await cache.add(new Request(u, { cache: "reload" })); } catch { /* offline or 404 – retried on the next visit */ }
+    try { await cache.add(new Request(u, { cache: "reload" })); } catch { if (urls.has(u)) complete = false; /* extras: retried on the next visit */ }
   }
-  await cache.put(INDEX, res);
-  for (const req of await cache.keys()) {
-    if (rel(req.url).startsWith("assets/") && !urls.has(req.url)) await cache.delete(req);
+  const gen = await readGen(cache);
+  const mine = [...urls].filter((u) => rel(u).startsWith("assets/"));
+  const same = mine.length === gen.cur.length && mine.every((u) => gen.cur.includes(u));
+  const changed = !same && gen.cur.length > 0;
+  if (complete) {
+    await cache.put(INDEX, res);
+    const next = same ? gen : { cur: mine, prev: gen.cur };
+    if (!same) await cache.put(GEN, new Response(JSON.stringify(next), { headers: { "content-type": "application/json" } }));
+    const keep = new Set([...next.cur, ...next.prev]);
+    for (const req of await cache.keys()) {
+      if (rel(req.url).startsWith("assets/") && !keep.has(req.url)) await cache.delete(req);
+    }
   }
   const assets = [...urls].map((u) => new URL(u).pathname);
-  for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage({ type: "shell", assets });
+  for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage({ type: "shell", assets, changed, complete });
+  return { changed, complete, assets };
 }
 
 async function checkShell() {
-  const res = await fetch(INDEX, { cache: "no-cache" });
-  if (res.ok && /html/.test(res.headers.get("content-type") || "")) await ingest(res);
+  const res = await fetch(INDEX, { cache: "no-store" });
+  if (res.ok && /html/.test(res.headers.get("content-type") || "")) return ingest(res);
+  throw new Error(`index.html answered ${res.status}`);
+}
+
+/** Drop the cached app code (shell only – never the models) and fetch it again. */
+async function repairShell() {
+  await caches.delete(SHELL);
+  return checkShell();
 }
 
 self.addEventListener("install", (e) => {
@@ -63,9 +98,17 @@ self.addEventListener("activate", (e) => {
 });
 
 self.addEventListener("message", (e) => {
-  if (e.data === "check-shell") e.waitUntil(checkShell().catch(() => {}));
-  else if (e.data === "skip-waiting") self.skipWaiting();
-  else if (e.data === "version") e.source?.postMessage({ type: "version", v: SW_VERSION });
+  const d = e.data;
+  const kind = typeof d === "string" ? d : d && d.type;
+  const id = d && typeof d === "object" ? d.id : undefined;
+  const reply = (msg) => e.source?.postMessage({ ...msg, id });
+  if (kind === "check-shell" || kind === "repair") {
+    // the page asks explicitly (Settings → Check for updates): answer with what was found, errors included
+    e.waitUntil((kind === "repair" ? repairShell() : checkShell())
+      .then((r) => reply({ type: "shell-checked", ok: true, ...r }))
+      .catch((err) => reply({ type: "shell-checked", ok: false, error: String((err && err.message) || err) })));
+  } else if (kind === "skip-waiting") self.skipWaiting();
+  else if (kind === "version") reply({ type: "version", v: SW_VERSION });
 });
 
 async function cacheFirst(req, name) {
