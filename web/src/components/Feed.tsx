@@ -3,7 +3,10 @@ import type { Manifest } from "../lib/assets";
 import type { Vocab } from "../lib/attributes";
 import { PREFETCH_SCREENS, PREFETCH_SCREENS_WASM, feedFile, flavorModel, hqFile, type FeedFlavor, type HqKind } from "../lib/config";
 import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
-import { prewarmMasks } from "../lib/legrig";
+import { taste } from "../lib/foryou";
+import { POSE_EVERY, POSE_WINDOW, poseHead, upcomingEntries } from "../lib/posestream";
+import { legMask, RigError } from "../lib/legrig";
+import { TastePanel } from "./Taste";
 import { FeedEngine, type EngineStatus, type Key } from "../lib/engine";
 import { FeedStore, THEMES, bestUrl, geometry, masonry, quality, type FeedItem, type ThemeId } from "../lib/feed";
 import type { BackendChoice, Pipeline } from "../lib/pipeline";
@@ -38,6 +41,12 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
   const [engine, setEngine] = useState<FeedEngine | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [hud, setHud] = useState(false);
+  const [menuId, setMenuId] = useState<number | null>(null);
+  const [tasteOpen, setTasteOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useSyncExternalStore(taste.subscribe, taste.snapshot);
+  const tasteStats = taste.stats, tasteActive = taste.active;
   const [size, setSize] = useState({ w: typeof window !== "undefined" ? window.innerWidth : 1200, vh: typeof window !== "undefined" ? window.innerHeight : 800 });
   const [bucket, setBucket] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -80,12 +89,24 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
 
   useEffect(() => () => { engineRef.current?.dispose(); engineRef.current = null; }, []);
 
-  // pre-render the pose pool (every cached pose × view for the common builds / shoes) in idle slices, so cards never wait for the CPU rasteriser
+  // mask-guided: silhouettes of the poses that are about to join the live window are rendered in idle slices (a handful of
+  // common build / shoe combinations each), so the cards that use them find the CPU rasteriser's work already done
+  const poseTick = Math.floor(store.items.length / POSE_EVERY);
   useEffect(() => {
     if (!active || flavor !== "mask") return;
-    const w = prewarmMasks(["athletic", "slim", "curvy"], ["sneaker", "flat", "heel", "boot"]);
-    return w.cancel;
-  }, [active, flavor]);
+    let stop = false;
+    const todo = upcomingEntries(store.feedSeed, store.items.length, POSE_EVERY * 4).flatMap((e) =>
+      (["athletic", "slim", "curvy"] as const).flatMap((build) => (["sneaker", "flat", "heel", "boot"] as const).map((shoe) => ({ pose: e.pose, yaw: e.yaw, pitch: e.pitch, ...(e.jitter ? { jitter: e.jitter } : {}), build, shoe }))));
+    (async () => {
+      for (const spec of todo) {
+        if (stop) return;
+        await new Promise<void>((r) => ((window as any).requestIdleCallback ? (window as any).requestIdleCallback(() => r(), { timeout: 400 }) : setTimeout(r, 30)));
+        if (stop) return;
+        try { legMask(spec); } catch (e) { if (!(e instanceof RigError)) throw e; }
+      }
+    })();
+    return () => { stop = true; };
+  }, [active, flavor, store, poseTick]);
   useEffect(() => { engine?.setHqKind(hqKind); }, [engine, hqKind]);
 
   // ------------------------------------------------------------ viewport
@@ -138,7 +159,7 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
   // endless: keep placeholders laid out far enough below the viewer (one *screen* of cards at a time)
   useEffect(() => {
     if (!active) return;
-    if (layout.height < relScroll() + size.vh * (PREFETCH_SCREENS + 2)) store.append(g.perScreen);
+    if (layout.height < relScroll() + size.vh * (PREFETCH_SCREENS + 2)) store.appendSpread(g.perScreen);
   }, [active, layout.height, bucket, size.vh, g.perScreen, store, relScroll, version]);
 
   // what to generate: the current screen first, then up to N whole screens below (only 1 on the slow Wasm backend)
@@ -173,7 +194,33 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
     window.scrollTo({ top: 0 });
   }, [feedVocab, flavor]);
 
-  useEffect(() => { (window as any).__feed = { store, engine, status, geometry: g, layout }; });
+  const say = useCallback((m: string) => {
+    setToast(m); clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2200);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  /** like / dislike a card (menu, viewer, keyboard); the same verdict again takes it back */
+  const rate = useCallback((id: number, y: 1 | -1) => {
+    const st = storeRef.current, it = st.items[id];
+    if (!it) return;
+    const was = it.rating;
+    st.rate(id, y);
+    setMenuId(null);
+    const after = st.items[id]?.rating;
+    const forYou = st.theme === "mix" && taste.enabled;
+    say(!after ? "Rating removed" : (after === 1 ? "Liked 👍" : "Not for me 👎") + (forYou && was !== after ? " · For you is adapting" : ""));
+  }, [say]);
+
+  useEffect(() => {
+    if (menuId == null) return;
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuId(null); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [menuId]);
+  useEffect(() => { setMenuId(null); }, [store, active]);
+
+  useEffect(() => { (window as any).__feed = { store, engine, status, geometry: g, layout, taste, poseHead: poseHead(n) }; });
 
   // ------------------------------------------------------------ render
   const rel = relScroll();
@@ -195,9 +242,15 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
         <div className="mx-auto flex max-w-[1800px] items-center gap-2 px-3 py-2 sm:px-6 sm:py-2.5">
           <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] pr-6">
             {THEMES.map((t) => (
-              <button key={String(t.id)} className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${theme === t.id ? "chip-on" : ""}`} onClick={() => restart(t.id)}>{t.name}</button>
+              <button key={String(t.id)} className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${theme === t.id ? "chip-on" : ""}`} onClick={() => restart(t.id)}
+                title={t.id === "mix" ? (tasteActive ? "Personalised by your 👍 / 👎 – long-press a card to rate it" : "Random mix – long-press a card (or open it) and tap 👍 / 👎 to teach it your taste") : undefined}>
+                {t.id === "mix" && tasteActive ? "✨ " : ""}{t.name}
+              </button>
             ))}
             <button className="chip shrink-0 whitespace-nowrap py-1.5 text-sm" onClick={() => restart(theme)} title="new random batch">🎲 Shuffle</button>
+            <button className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${tasteOpen ? "chip-on" : ""}`} aria-pressed={tasteOpen} onClick={() => setTasteOpen((v) => !v)} title="What the For-you feed has learned about you">
+              🎯 Taste{tasteStats.n > 0 ? <span className="ml-1 text-[11px] text-zinc-400">👍{tasteStats.likes} 👎{tasteStats.dislikes}</span> : null}
+            </button>
             <button
               className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${flavorModel(flavor) === "maskrefine" ? "chip-on" : ""} ${maskAvailable ? "" : "opacity-40"}`}
               disabled={!maskAvailable}
@@ -234,14 +287,29 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
       <div ref={wrapRef} className="relative mx-auto w-full max-w-[1800px]" style={{ height: layout.height }}>
         {visible.map((i) => {
           const it = store.items[i], p = layout.pos[i];
-          return <Card key={`${store.feedSeed}:${it.id}`} it={it} p={p} onOpen={() => it.state === "ready" && setOpenId(it.id)} />;
+          return <Card key={`${store.feedSeed}:${it.id}`} it={it} p={p} menu={menuId === it.id}
+            onMenu={(m) => setMenuId(m ? it.id : null)} onRate={(y) => rate(it.id, y)}
+            onOpen={() => { if (menuId != null) setMenuId(null); else if (it.state === "ready") setOpenId(it.id); }} />;
         })}
       </div>
 
-      {hud && <Hud s={status} g={g} hqKind={hqKind} setHqKind={setHqKind} manifest={manifest} flavor={flavor} n={n} onClose={() => setHud(false)} />}
+      {hud && <Hud s={status} g={g} hqKind={hqKind} setHqKind={setHqKind} manifest={manifest} flavor={flavor} n={n} head={poseHead(Math.max(0, visible.length ? visible[visible.length - 1] : 0))} onClose={() => setHud(false)} />}
+
+      {tasteOpen && (
+        <div className="fixed inset-x-0 bottom-0 z-40 max-h-[70vh] overflow-y-auto rounded-t-2xl border border-white/10 bg-zinc-950/95 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur animate-[sheet_.2s_ease-out_both] sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-[3.6rem] sm:w-[340px] sm:rounded-2xl">
+          <TastePanel onClose={() => setTasteOpen(false)} />
+        </div>
+      )}
+
+      {toast && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-[60] flex justify-center px-4" role="status">
+          <div className="rounded-full border border-white/10 bg-zinc-900/95 px-4 py-2 text-xs text-white shadow-xl backdrop-blur animate-[pop_.2s_ease-out_both]">{toast}</div>
+        </div>
+      )}
 
       {open && engine && (
-        <Viewer item={open} engine={engine} onClose={() => setOpenId(null)} onPrev={readyIds(-1)} onNext={readyIds(1)} onStudio={(it) => { setOpenId(null); onStudio(it); }} />
+        <Viewer item={open} engine={engine} onClose={() => setOpenId(null)} onPrev={readyIds(-1)} onNext={readyIds(1)} onStudio={(it) => { setOpenId(null); onStudio(it); }}
+          onRate={(y) => rate(open.id, y)} onSeen={() => storeRef.current.opened(open.id)} />
       )}
     </div>
   );
@@ -252,16 +320,49 @@ const NO_STATUS = { phase: "idle" } as EngineStatus;
 const noStatus = () => NO_STATUS;
 
 // ---------------------------------------------------------------- card
-function Card({ it, p, onOpen }: { it: FeedItem; p: { x: number; y: number; w: number; h: number }; onOpen: () => void }) {
+const LONG_PRESS_MS = 420;
+
+function Card({ it, p, menu, onMenu, onRate, onOpen }: {
+  it: FeedItem; p: { x: number; y: number; w: number; h: number }; menu: boolean;
+  onMenu: (open: boolean) => void; onRate: (y: 1 | -1) => void; onOpen: () => void;
+}) {
   const url = bestUrl(it);
   const q = quality(it);
   const fresh = it.readyAt != null && performance.now() - it.readyAt < 900;
+  const ready = it.state === "ready";
+
+  // long-press (touch / pen / held mouse button) or right-click / the long-press context menu of Android opens the rate menu
+  const press = useRef<{ x: number; y: number; t: ReturnType<typeof setTimeout> } | null>(null);
+  const fired = useRef(false);
+  const cancel = () => { if (press.current) { clearTimeout(press.current.t); press.current = null; } };
+  useEffect(() => cancel, []);
+  const onDown = (e: React.PointerEvent) => {
+    if (!ready || (e.pointerType === "mouse" && e.button !== 0)) return;
+    cancel(); fired.current = false;
+    press.current = {
+      x: e.clientX, y: e.clientY,
+      t: setTimeout(() => { press.current = null; fired.current = true; try { navigator.vibrate?.(12); } catch { /* not supported */ } onMenu(true); }, LONG_PRESS_MS),
+    };
+  };
+  const onMove = (e: React.PointerEvent) => { const s = press.current; if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 10) cancel(); };
+  const verdict = (y: 1 | -1) => (e: React.SyntheticEvent) => { e.stopPropagation(); onRate(y); };
+
   return (
-    <button
-      onClick={onOpen}
-      disabled={it.state !== "ready"}
-      aria-label={it.title}
-      className="group absolute left-0 top-0 select-none overflow-hidden rounded-2xl bg-zinc-900 text-left outline-none ring-1 ring-white/5 transition-[scale] duration-200 enabled:cursor-zoom-in enabled:hover:scale-[1.015] enabled:active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-fuchsia-400 [-webkit-touch-callout:none]"
+    <div
+      role="button"
+      tabIndex={ready ? 0 : -1}
+      aria-disabled={!ready}
+      aria-label={`${it.title}${it.rating === 1 ? " (liked)" : it.rating === -1 ? " (not for me)" : ""}`}
+      onPointerDown={onDown} onPointerMove={onMove} onPointerUp={cancel} onPointerCancel={cancel} onPointerLeave={cancel}
+      onContextMenu={(e) => { e.preventDefault(); if (!ready) return; if (press.current) fired.current = true; /* touch: the finger-up that follows must not open the card */ cancel(); onMenu(true); }}
+      onClick={() => { if (fired.current) { fired.current = false; return; } onOpen(); }}
+      onKeyDown={(e) => {
+        if (!ready) return;
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); }
+        else if (e.key === "l" || e.key === "L") onRate(1);
+        else if (e.key === "d" || e.key === "D") onRate(-1);
+      }}
+      className={`group absolute left-0 top-0 select-none overflow-hidden rounded-2xl bg-zinc-900 text-left outline-none ring-1 transition-[scale,opacity,filter] duration-200 ${ready ? "cursor-zoom-in hover:scale-[1.015] active:scale-[0.97]" : ""} focus-visible:ring-2 focus-visible:ring-fuchsia-400 [-webkit-touch-callout:none] [-webkit-user-select:none] ${it.rating === 1 ? "ring-fuchsia-400/60" : "ring-white/5"} ${it.rating === -1 ? "opacity-45 saturate-50" : ""}`}
       style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: p.w, height: p.h }}
     >
       {url ? (
@@ -280,9 +381,33 @@ function Card({ it, p, onOpen }: { it: FeedItem; p: { x: number; y: number; w: n
         <>
           <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent p-2.5 pt-8 text-[11px] capitalize text-white opacity-0 transition-opacity group-hover:opacity-100">{it.title}</div>
           {q >= 2 && <span className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/55 px-1.5 py-0.5 text-[9px] font-medium text-white/80 backdrop-blur">8-step</span>}
+          {it.rating !== undefined && (
+            <span className={`pointer-events-none absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full text-[12px] backdrop-blur ${it.rating === 1 ? "bg-fuchsia-500/80" : "bg-black/65"}`}>{it.rating === 1 ? "♥" : "👎"}</span>
+          )}
+          {/* desktop: quick buttons on hover (touch: long-press) */}
+          {!menu && (
+            <div className="absolute left-2 top-2 hidden gap-1.5 opacity-0 transition-opacity group-hover:opacity-100 [@media(hover:hover)]:flex">
+              {it.rating === undefined && (
+                <>
+                  <button tabIndex={-1} aria-label="like" title="Like (L)" className="flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-sm backdrop-blur hover:bg-fuchsia-500/80" onPointerDown={(e) => e.stopPropagation()} onClick={verdict(1)}>♥</button>
+                  <button tabIndex={-1} aria-label="not for me" title="Not for me (D)" className="flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-sm backdrop-blur hover:bg-zinc-700" onPointerDown={(e) => e.stopPropagation()} onClick={verdict(-1)}>👎</button>
+                </>
+              )}
+            </div>
+          )}
         </>
       )}
-    </button>
+      {menu && (
+        <div className="absolute inset-0 z-10 flex animate-[xfade_.15s_ease-out_both] flex-col items-center justify-center gap-3 bg-black/65 backdrop-blur-[2px]" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="text-[11px] font-medium text-white/80">Teach For you</div>
+          <div className="flex items-center gap-3">
+            <button aria-label="like" aria-pressed={it.rating === 1} className={`flex h-14 w-14 items-center justify-center rounded-full text-2xl shadow-lg transition active:scale-90 ${it.rating === 1 ? "bg-fuchsia-500" : "bg-white/15 hover:bg-white/25"}`} onClick={verdict(1)}>👍</button>
+            <button aria-label="not for me" aria-pressed={it.rating === -1} className={`flex h-14 w-14 items-center justify-center rounded-full text-2xl shadow-lg transition active:scale-90 ${it.rating === -1 ? "bg-zinc-600" : "bg-white/15 hover:bg-white/25"}`} onClick={verdict(-1)}>👎</button>
+          </div>
+          <div className="text-[10px] text-white/50">tap outside to cancel</div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -306,8 +431,8 @@ function LoadBanner({ s, flavor }: { s: EngineStatus; flavor: FeedFlavor }) {
   );
 }
 
-function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, onClose }: {
-  s: EngineStatus; g: ReturnType<typeof geometry>; hqKind: HqKind; setHqKind: (k: HqKind) => void; manifest: Manifest; flavor: FeedFlavor; n: number; onClose: () => void;
+function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, head, onClose }: {
+  s: EngineStatus; g: ReturnType<typeof geometry>; hqKind: HqKind; setHqKind: (k: HqKind) => void; manifest: Manifest; flavor: FeedFlavor; n: number; head: number; onClose: () => void;
 }) {
   const row = (k: Key, label: string) => {
     const m = s.models[k];
@@ -336,6 +461,7 @@ function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, onClose }: {
       <div className="mt-2 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
         {s.backend ?? "…"} · {s.precision} · {n} cards laid out · {g.cols}×{Math.round(g.perScreen / g.cols)} per screen
         <div className="mt-0.5 truncate">{s.busy ? `working: ${s.busy}` : "idle"}</div>
+        {flavor === "mask" && <div className="mt-0.5">pose stream: {head + 1} poses introduced · live window #{Math.max(0, head - POSE_WINDOW + 1) + 1}–#{head + 1}</div>}
       </div>
       <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
         8-step model

@@ -47,9 +47,17 @@ const Dot = ({ on, busy }: { on: boolean; busy?: boolean }) => (
 
 const SWIPE_X = 64, SWIPE_Y = 96;
 
-export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
+export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio, onRate, onSeen }: {
   item: FeedItem; engine: FeedEngine; onClose: () => void; onPrev?: () => void; onNext?: () => void; onStudio: (it: FeedItem) => void;
+  /** like / dislike this card (the same verdict again takes it back) */
+  onRate: (y: 1 | -1) => void;
+  /** the card has been looked at for a while – a weak positive signal for the For-you model */
+  onSeen: () => void;
 }) {
+  // dwell: a card that stays open for 2 s counts as (weakly) liked unless the user rated it
+  const seenRef = useRef(onSeen);
+  seenRef.current = onSeen;
+  useEffect(() => { const t = setTimeout(() => seenRef.current(), 2000); return () => clearTimeout(t); }, [item.id]);
   // kick off the 8-step re-generation immediately; cancelled when the viewer closes / moves on.  `tries` re-runs it after a failure.
   const [tries, setTries] = useState(0);
   useEffect(() => engine.refine(item.id), [engine, item.id, tries]);
@@ -72,14 +80,16 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
   }, [snap, item.id]);
 
   // the latest callbacks, so the listeners below are registered once
-  const cb = useRef({ onClose, go });
-  cb.current = { onClose, go };
+  const cb = useRef({ onClose, go, onRate });
+  cb.current = { onClose, go, onRate };
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.key === "Escape") cb.current.onClose();
       else if (e.key === "ArrowLeft") cb.current.go(-1);
       else if (e.key === "ArrowRight") cb.current.go(1);
+      else if (e.key === "l" || e.key === "L") cb.current.onRate(1);
+      else if (e.key === "d" || e.key === "D") cb.current.onRate(-1);
     };
     window.addEventListener("keydown", k);
     // Lock the page behind the viewer.  `scrollbar-gutter: stable` (index.css) keeps the layout width constant, so the
@@ -168,6 +178,13 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
             style={{ aspectRatio: "2 / 3" }}
           >
             {url && <Crossfade key={item.id} src={url} />}
+            {/* like / not for me – teaches the For-you feed (keys L / D) */}
+            <div className="absolute bottom-3 right-3 z-10 flex flex-col gap-2" onPointerDown={(e) => e.stopPropagation()}>
+              <button aria-label="like" aria-pressed={item.rating === 1} title="Like (L)" onClick={() => onRate(1)}
+                className={`flex h-11 w-11 items-center justify-center rounded-full text-xl shadow-lg backdrop-blur transition active:scale-90 ${item.rating === 1 ? "bg-fuchsia-500" : "bg-black/55 hover:bg-black/75"}`}>👍</button>
+              <button aria-label="not for me" aria-pressed={item.rating === -1} title="Not for me (D)" onClick={() => onRate(-1)}
+                className={`flex h-11 w-11 items-center justify-center rounded-full text-xl shadow-lg backdrop-blur transition active:scale-90 ${item.rating === -1 ? "bg-zinc-600" : "bg-black/55 hover:bg-black/75"}`}>👎</button>
+            </div>
             {/* quiet progress hairline along the bottom edge – the only trace of the background refinement */}
             {working && (
               <div className="absolute inset-x-0 bottom-0 h-0.5 bg-white/10">
@@ -208,6 +225,10 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio }: {
             </div>
           </div>
 
+          <div className="flex gap-2">
+            <button className={`chip flex-1 py-2 text-sm ${item.rating === 1 ? "chip-on" : ""}`} onClick={() => onRate(1)} aria-pressed={item.rating === 1}>👍 Like</button>
+            <button className={`chip flex-1 py-2 text-sm ${item.rating === -1 ? "chip-on" : ""}`} onClick={() => onRate(-1)} aria-pressed={item.rating === -1}>👎 Not for me</button>
+          </div>
           <div className="flex gap-2">
             <button className="chip flex-1 py-2 text-sm" onClick={() => go(-1)} disabled={!onPrev}>←</button>
             <button className="chip flex-[2] py-2 text-sm" onClick={download}>Save {q === 2 ? "PNG" : "preview"}</button>

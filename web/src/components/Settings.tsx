@@ -1,3 +1,5 @@
+import { TastePanel } from "./Taste";
+import { POSE_EVERY, POSE_WINDOW } from "../lib/posestream";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { cachedNames, clearWeightCache, deleteWeight, loadWeights, type Manifest } from "../lib/assets";
 import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
@@ -94,17 +96,20 @@ export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifes
         <Choice sel={!guided} title="Attributes only" onClick={() => setFeedSettings({ mask: false })}
           desc={refine ? "Random attributes, no silhouette – the mask-refine model draws the legs on its own" : "Random attributes, no silhouette"} />
         <Choice sel={guided} disabled={!available} title="Silhouette-guided" onClick={() => setFeedSettings({ mask: true })}
-          desc="Every card gets a cached leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment. Needs (and switches to) the mask-refine model" />
+          desc="Every card gets a leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment. The poses evolve as you scroll down: new ones keep joining, old ones retire. Needs (and switches to) the mask-refine model" />
       </div>
 
       {!available && <p className="mt-2 text-[11px] text-amber-300/90">{inRelease ? "Loading the mask-refine vocabulary…" : "This release has no mask-refine feed model."}</p>}
       {available && (
         <details className="mt-2" open={guided}>
-          <summary className="cursor-pointer text-[11px] text-zinc-400">Pre-rendered pose pool ({POSE_NAMES.length} poses × several camera views × 3 builds × 4 shoe families)</summary>
+          <summary className="cursor-pointer text-[11px] text-zinc-400">Pose presets ({POSE_NAMES.length} base poses – each card draws from a sliding window of ever-new variations: {POSE_WINDOW} live at a time, one new every {POSE_EVERY} cards)</summary>
           <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">{POSE_NAMES.map((p) => <PoseThumb key={p} pose={p} />)}</div>
         </details>
       )}
       <p className="mt-2 text-[11px] text-zinc-500">Also switchable with the 🧬 / 🦵 buttons on the feed bar, or <code>?feedmodel=maskrefine</code>, <code>?mask=1</code> / <code>?mask=0</code> in the URL. Switching starts a fresh batch; the models you already saved stay saved.</p>
+
+      <h4 className="mb-1.5 mt-4 text-[11px] font-medium uppercase tracking-wide text-zinc-500">For you</h4>
+      <div className="card"><TastePanel compact /></div>
     </section>
   );
 }
