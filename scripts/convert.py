@@ -36,10 +36,17 @@ VARIANTS = {
     "maskrefine": ("mask-refine/cfg8.safetensors", "legit-dit-maskrefine-cfg8"),
     # 4-step distilled student (used by the web demo's endless-feed mode for fast previews)
     "original-cfg4": ("cfg4.safetensors", "legit-dit-original-cfg4"),
+    # Feather Mix V2 students (expanded attribute vocabulary, see MASK_VARIANTS) - feed "mask guidance" mode
+    "maskrefine-cfg4": ("mask-refine/cfg4.safetensors", "legit-dit-maskrefine-cfg4"),
 }
-DEFAULT_VARIANTS = ["original", "maskrefine"]  # cfg4 is opt-in:  --variants original-cfg4
+DEFAULT_VARIANTS = ["original", "maskrefine"]  # cfg4 is opt-in:  --variants original-cfg4 maskrefine-cfg4
 # number of sampling steps each variant is meant to be run with (the web demo reads this from the manifest)
-VARIANT_STEPS = {"original": 8, "maskrefine": 8, "original-cfg4": 4}
+VARIANT_STEPS = {"original": 8, "maskrefine": 8, "original-cfg4": 4, "maskrefine-cfg4": 4}
+# The mask-refine (Feather Mix V2) students ship their own, larger attribute vocabulary (mask-refine/cache/attributes.json):
+# the one-hot sizes differ from the original students, so the web demo needs a separate attributes file + I/O spec.
+MASK_VARIANTS = {"maskrefine", "maskrefine-cfg4"}
+MASK_ATTRIBUTES_SRC = "mask-refine/cache/attributes.json"
+MASK_ATTRIBUTES_OUT = "attributes-maskrefine.json"
 
 
 def sha256(path, block=1 << 20):
@@ -78,7 +85,8 @@ def main(argv=None):
         fetch.fetch(a.source, what=())
         src = a.out / "_tiny_src"
         ckpt = {"original": make_tiny_dit(src / "cfg8.safetensors", a.source, seed=1),
-                "maskrefine": make_tiny_dit(src / "mask-refine" / "cfg8.safetensors", a.source, seed=2)}
+                "maskrefine": make_tiny_dit(src / "mask-refine" / "cfg8.safetensors", a.source, seed=2),
+                "maskrefine-cfg4": make_tiny_dit(src / "mask-refine" / "cfg4.safetensors", a.source, seed=3)}
         vae_dir = make_tiny_vae(src / "vae")
         schema_path = None
     else:
@@ -87,8 +95,7 @@ def main(argv=None):
         ckpt = {k: a.source / v[0] for k, v in VARIANTS.items()}
         if not a.no_download:
             for v in a.variants:
-                if v == "original-cfg4":
-                    fetch.download("cfg4.safetensors", a.source)
+                fetch.download(VARIANTS[v][0], a.source)
         vae_dir = a.source / "vae"
         schema_path = a.source / "cache" / "attributes.json"
 
@@ -112,7 +119,7 @@ def main(argv=None):
                 manifest["files"][f.name] = {"kind": "dit", "variant": v, "bytes": f.stat().st_size,
                                              "sha256": sha256(f), "checkpoint_step": md.get("checkpoint_step"),
                                              "steps": VARIANT_STEPS[v]}
-            manifest["dit"] = {
+            io = {
                 "latent_nhwc": [1, *spec.latent_hw, spec.in_channels],
                 "pose_mask_nhwc": [1, *spec.mask_hw, 1],
                 "time_feat": [1, spec.time_dim], "step_feat": [1, spec.time_dim],
@@ -127,6 +134,16 @@ def main(argv=None):
                              "time_feat": "cat(cos(a), sin(a)), a = (v*1000) * 10000^(-k/128), k=0..127, v in {t, dt}"},
                 "guidance": {"attribute_cfg": 3.0, "pose_guidance": 1.5, "note": "baked into the weights"},
             }
+            if v in MASK_VARIANTS:
+                # own vocabulary -> own I/O spec; the top-level "dit" keeps describing the original students
+                io["attributes"] = MASK_ATTRIBUTES_OUT
+                manifest.setdefault("dit_variants", {})[v] = io
+                for f in files:
+                    manifest["files"][f.name]["attributes"] = MASK_ATTRIBUTES_OUT
+                manifest.setdefault("dit", io)
+            else:
+                manifest["dit"] = io
+                manifest.setdefault("dit_variants", {})[v] = io
 
     if any(x.startswith("taef2") for x in a.parts) and not a.tiny:
         from legit_litert.taef2 import resolve_taef2
@@ -175,6 +192,9 @@ def main(argv=None):
     if schema_path and schema_path.exists():
         shutil.copy(schema_path, a.out / "attributes.json")
         manifest["attributes"] = Schema.load(schema_path).describe()
+    mask_schema = a.source / MASK_ATTRIBUTES_SRC
+    if not a.tiny and any(v in MASK_VARIANTS for v in a.variants) and mask_schema.exists():
+        shutil.copy(mask_schema, a.out / MASK_ATTRIBUTES_OUT)   # the vocabulary lives in that file, not in the manifest
     (a.out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     print(f"done in {time.time() - t0:.0f}s ->", a.out)
 

@@ -18,7 +18,8 @@ from legit_litert.verify import verify_dit, verify_vae  # noqa: E402
 
 VARIANTS = {"original": ("cfg8.safetensors", "legit-dit-original-cfg8"),
             "maskrefine": ("mask-refine/cfg8.safetensors", "legit-dit-maskrefine-cfg8"),
-            "original-cfg4": ("cfg4.safetensors", "legit-dit-original-cfg4")}
+            "original-cfg4": ("cfg4.safetensors", "legit-dit-original-cfg4"),
+            "maskrefine-cfg4": ("mask-refine/cfg4.safetensors", "legit-dit-maskrefine-cfg4")}
 DEFAULT_VARIANTS = ["original", "maskrefine"]
 
 

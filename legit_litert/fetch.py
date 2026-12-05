@@ -5,7 +5,11 @@ into ``--dest`` (default ``./Legit-DiT``) keeping the repo layout:
 
     Legit-DiT/
       cfg8.safetensors                   original    student, CFG 8
-      mask-refine/cfg8.safetensors       mask-refine student, CFG 8
+      mask-refine/cfg8.safetensors       mask-refine student (Feather Mix V2), CFG 8
+      mask-refine/cfg4.safetensors       mask-refine student (Feather Mix V2), CFG 4 (4-step; feed mask mode)
+      mask-refine/cache/attributes.json  mask-refine has its OWN (expanded) attribute vocabulary
+      mask-refine/configs/student.json
+      mask-refine/leg-mask/*             leg rig + feather mask generator (ported to web/src/lib/legrig.ts)
       cfg4.safetensors                   original    student, CFG 4 (4-step distilled; feed mode)
       vae/{config.json,diffusion_pytorch_model.safetensors}
       cache/attributes.json              attribute vocabulary
@@ -32,18 +36,26 @@ SMALL = [
     "qwq_high/__init__.py",
     "qwq_high/model.py",
     "condition.example.json",
+    "mask-refine/configs/student.json",
+    "mask-refine/cache/attributes.json",
+    "mask-refine/manifest.json",
+    "mask-refine/leg-mask/README.md",
+    "mask-refine/leg-mask/generate_mask.py",
+    "mask-refine/leg-mask/leg_rig.py",
+    "mask-refine/leg-mask/requirements.txt",
 ]
 WEIGHTS = {
     "original": "cfg8.safetensors",
     "mask-refine": "mask-refine/cfg8.safetensors",
+    "mask-refine-cfg4": "mask-refine/cfg4.safetensors",
     "original-cfg4": "cfg4.safetensors",
     "vae": "vae/diffusion_pytorch_model.safetensors",
 }
 
 
-def download(rel: str, dest: Path, token: str | None = None) -> Path:
+def download(rel: str, dest: Path, token: str | None = None, force: bool = False) -> Path:
     out = dest / rel
-    if out.exists() and out.stat().st_size > 0:
+    if out.exists() and out.stat().st_size > 0 and not force:
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(f"{BASE}/{rel}")
@@ -59,12 +71,13 @@ def download(rel: str, dest: Path, token: str | None = None) -> Path:
     return out
 
 
-def fetch(dest: Path, what=("original", "mask-refine", "vae")) -> Path:
+def fetch(dest: Path, what=("original", "mask-refine", "vae"), force: bool = False) -> Path:
+    """``force`` re-downloads files that already exist (use it after the HF repo was updated)."""
     dest = Path(dest)
     for rel in SMALL:
-        download(rel, dest)
+        download(rel, dest, force=force)
     for key in what:
-        download(WEIGHTS[key], dest)
+        download(WEIGHTS[key], dest, force=force)
     return dest
 
 
@@ -107,6 +120,7 @@ def main(argv=None):
     p.add_argument("--dest", type=Path, default=Path("Legit-DiT"))
     p.add_argument("--what", nargs="+", default=["original", "mask-refine", "vae"],
                    choices=sorted(WEIGHTS))
+    p.add_argument("--force", action="store_true", help="re-download files that already exist (HF repo updated)")
     p.add_argument("--taef2", action="store_true", help="only fetch TAEF2 weights into <dest>/taef2")
     p.add_argument("--taef2-variants", nargs="+", default=["distill", "base"], choices=sorted(TAEF2_FILES),
                    help="distill = fine-tuned decoder from heyanzhuo/Legit-DiT, base = madebyollin/taef2")
@@ -114,7 +128,7 @@ def main(argv=None):
     if a.taef2:
         print(fetch_taef2(a.dest / "taef2", variants=tuple(a.taef2_variants)))
         return 0
-    print(fetch(a.dest, a.what))
+    print(fetch(a.dest, a.what, force=a.force))
 
 
 if __name__ == "__main__":
