@@ -6,6 +6,13 @@
  * projected with the same long-lens camera and rasterised on the CPU; the silhouette is area-sampled to the model's
  * 96 × 144 mask size and feathered with a 2 px Gaussian – what the Python tools do for the "rig" source.
  *
+ * v2 (rounder, more human): the rig keeps the Python poses / camera / IK, but the *shape* is no longer a faceted tube –
+ * legs are swept along a smoothed centre line (curved knee) with an anatomical profile (full thigh, calf, slim ankle),
+ * the pelvis has a rounded underside and sits on hips that meet the thighs (no step at the hip, no square-roofed slot
+ * between the legs), shoes are 16-section / 32-segment lofts, and the raster is closed (slits / pockets between crossed
+ * legs fill like on a real body), rounded (Gaussian ≈ curvature flow) and given a soft edge *before* the 2 px feather.
+ * So the masks are deliberately no longer pixel-identical to the Python ones (the old IoU 0.998 figure applied to v1).
+ *
  * Only the silhouette is needed here, so the clay shading / depth buffer / dashed reference renders of the Python
  * version are left out.  The silhouette is rendered at 2× supersampling (like the original), reduced to 192 × 288,
  * cleaned of specks (connected components < 1.2 % of the largest), box-resampled to 96 × 144 and feathered.
@@ -15,6 +22,8 @@ export const MASK_W = 96;
 export const MASK_H = 144;
 /** Gaussian radius (sigma) at 96 × 144 – the default of `generate_mask.py` */
 export const FEATHER_RADIUS = 2;
+/** shape rounding before the feather, in pixels of the 192 × 288 raster; see `renderLegMask` */
+const HOLE_MAX = 1000, CLOSE_SIGMA = 2.75, ROUND_SIGMA = 1.7, ROUND_LEVEL = 0.47, ROUND_BAND = 0.2;
 
 type V3 = [number, number, number];
 type M3 = [V3, V3, V3];
@@ -92,7 +101,8 @@ function solveKnee(hip: V3, ankle: V3, kneeYaw: number) {
 
 // ------------------------------------------------------------------ meshes
 interface Mesh { v: V3[]; f: [number, number, number][] }
-const N_RING = 20;
+/** angular segments of every cross-section (was 20: visibly polygonal outlines) */
+const N_RING = 32;
 const ANG = Array.from({ length: N_RING }, (_, i) => (i * 2 * Math.PI) / N_RING);
 
 function ringMesh(rings: V3[][]): Mesh {
@@ -110,19 +120,72 @@ function ringMesh(rings: V3[][]): Mesh {
   return { v, f };
 }
 
+
+/**
+ * Cubic Hermite interpolation (Catmull-Rom tangents, non-uniform knots) of the rows of `keys` = [position, v1, v2, ...] at
+ * `at` – smooth anatomical profiles instead of straight segments between a handful of cross-sections.
+ */
+function curve(keys: number[][], at: number): number[] {
+  const n = keys.length;
+  if (at <= keys[0][0]) return keys[0].slice(1);
+  if (at >= keys[n - 1][0]) return keys[n - 1].slice(1);
+  let i = 0;
+  while (keys[i + 1][0] < at) i++;
+  const k0 = keys[Math.max(i - 1, 0)], k1 = keys[i], k2 = keys[i + 1], k3 = keys[Math.min(i + 2, n - 1)];
+  const h = k2[0] - k1[0], u = (at - k1[0]) / h, u2 = u * u, u3 = u2 * u;
+  return k1.slice(1).map((_, c) => {
+    const y0 = k0[c + 1], y1 = k1[c + 1], y2 = k2[c + 1], y3 = k3[c + 1];
+    const m1 = i === 0 ? (y2 - y1) / h : (y2 - y0) / (k2[0] - k0[0]);
+    const m2 = i + 2 >= n ? (y2 - y1) / h : (y3 - y1) / (k3[0] - k1[0]);
+    return (2 * u3 - 3 * u2 + 1) * y1 + (u3 - 2 * u2 + u) * h * m1 + (-2 * u3 + 3 * u2) * y2 + (u3 - u2) * h * m2;
+  });
+}
+
+/** `n` samples of `curve(keys, ·)` spread evenly over the key range, as [position, v1, v2, ...] rows */
+function resample(keys: number[][], n: number, floor = 0.004): number[][] {
+  const a = keys[0][0], b = keys[keys.length - 1][0];
+  return Array.from({ length: n }, (_, i) => {
+    const at = a + ((b - a) * i) / (n - 1);
+    return [at, ...curve(keys, at).map((v) => Math.max(v, floor))];
+  });
+}
+
 const ring = (c: V3, right: V3, front: V3, w: number, d: number): V3[] =>
   ANG.map((a) => add(add(c, mul(right, Math.cos(a) * w)), mul(front, Math.sin(a) * d)));
 
+/**
+ * One leg: hip → knee → ankle → instep, swept along a *smoothed* centre line (the knee bends in a curve, not a corner) with
+ * an anatomical cross-section profile – full thigh tapering to the knee, a calf bulge just below it, a slim ankle.
+ * Half-widths (across, front-back) for the `athletic` body; `scale` is applied on top.
+ */
 function limb(hip: V3, knee: V3, ankle: V3, instep: V3, scale: number, yaw: number): Mesh {
-  const upper = [[0.0, .092, .099], [.15, .087, .096], [.39, .076, .083], [.70, .059, .066], [.93, .046, .052]];
-  const lower = [[.07, .046, .052], [.23, .052, .060], [.43, .049, .056], [.68, .038, .044], [.89, .030, .035], [1.0, .029, .033]];
-  const centers: [V3, number, number][] = upper.map(([t, w, d]) => [add(hip, mul(sub(knee, hip), t)), w, d]);
-  centers.push([knee, .045, .051]);
-  for (const [t, w, d] of lower) centers.push([add(knee, mul(sub(ankle, knee), t)), w, d]);
-  centers.push([instep, .025, .025]);
+  const L1 = norm(sub(knee, hip)), L2 = norm(sub(ankle, knee)), L3 = norm(sub(instep, ankle));
+  const total = L1 + L2 + L3;
+  const keys: number[][] = [
+    [0, .104, .108], [.12 * L1, .103, .108], [.35 * L1, .092, .098], [.62 * L1, .076, .084], [.85 * L1, .063, .069], [L1, .056, .062],
+    [L1 + .10 * L2, .057, .064], [L1 + .26 * L2, .060, .069], [L1 + .46 * L2, .053, .063], [L1 + .70 * L2, .040, .047],
+    [L1 + .88 * L2, .033, .037], [L1 + L2, .031, .035], [total, .028, .028],
+  ];
+  // the bent centre line, sampled finely, then rounded off with a small moving average (ends stay put)
+  const path = (s: number): V3 =>
+    s <= L1 ? add(hip, mul(sub(knee, hip), s / L1))
+    : s <= L1 + L2 ? add(knee, mul(sub(ankle, knee), (s - L1) / L2))
+    : add(ankle, mul(sub(instep, ankle), (s - L1 - L2) / L3));
+  const NS = 34, ds = total / (NS - 1), win = 0.075;
+  const taps = [-3, -2, -1, 0, 1, 2, 3].map((k) => [k, Math.exp(-(k * k) / 4.5)]);
+  const wsum = taps.reduce((a, [, w]) => a + w, 0);
+  const at = (i: number): V3 => {
+    const s = i * ds;
+    let c: V3 = [0, 0, 0];
+    for (const [k, w] of taps) c = add(c, mul(path(clip(s + (k * win) / 3, 0, total)), w / wsum));
+    return c;
+  };
+  const centers = Array.from({ length: NS }, (_, i) => at(i));
+  centers[0] = hip; centers[NS - 1] = instep;
   const across = apply(rotZ(yaw), [1, 0, 0]);
-  const rings = centers.map(([c, w, d], i) => {
-    const down = unit(sub(centers[Math.min(i + 1, centers.length - 1)][0], centers[Math.max(0, i - 1)][0]));
+  const rings = centers.map((c, i) => {
+    const [w, d] = curve(keys, i * ds);
+    const down = unit(sub(centers[Math.min(i + 1, NS - 1)], centers[Math.max(0, i - 1)]));
     const right = unit(sub(across, mul(down, dot(across, down))));
     const front = cross(right, down);
     return ring(c, right, front, w * scale, d * scale);
@@ -141,8 +204,10 @@ function footwear(f: Foot, kind: ShoeFamily) {
   if (!(f.yaw >= -35 && f.yaw <= 35 && f.pitch >= -30 && f.pitch <= 23 && f.lift >= 0 && f.lift <= .24 && Math.abs(f.kneeYaw) <= 35))
     throw new RigError("Foot yaw, pitch, lift or knee orientation exceeds the rig limits");
   const R = matmul(rotZ(f.yaw), rotX(f.pitch));
-  const rings = soleSections(kind).map(([y, width, sole, vamp]): V3[] =>
-    ANG.map((a) => [width * Math.cos(a), y, sole + (vamp - sole) * Math.max(0, Math.sin(a))]));
+  // 6 hand-placed sections, re-sampled into 16 smooth ones (rounded toe and heel instead of a faceted last)
+  const sections = resample(soleSections(kind).map(([y, width, sole, vamp]) => [y, width, sole, vamp]), 16, .004);
+  const rings = sections.map(([y, width, sole, vamp]): V3[] =>
+    ANG.map((a) => [width * Math.cos(a), y, sole + (vamp - sole) * Math.max(0, Math.sin(a)) ** 0.85]));
   const shoe = ringMesh(rings);
   const rotated = shoe.v.map((p) => apply(R, p));
   const minZ = Math.min(...rotated.map((p) => p[2]));
@@ -168,12 +233,13 @@ function makeRig(p: Pose, build: Build, shoe: ShoeFamily) {
   const raise = shoe === "flat" ? -.009 : shoe === "heel" ? .027 : 0;
   const pelvis: V3 = [p.pelvisX, p.pelvisY, p.pelvisZ + raise];
   const R = rotZ(p.pelvisYaw);
-  const rings = ([[-.056, .146, .099], [.010, .197, .110], [.092, .205, .115], [.157, .174, .095], [.30, .159, .087], [.41, .155, .088]])
-    .map(([z, w, d]) => ring(add(pelvis, [0, 0, z]), column(R, 0), column(R, 1), w * scale, d * scale));
+  // pelvis / hips: smooth profile with a rounded underside (the old flat bottom made a square-roofed gap between the thighs)
+  const keys: number[][] = [[-.090, .030, .040], [-.080, .078, .066], [-.062, .124, .090], [-.030, .160, .103], [.010, .194, .112], [.092, .203, .115], [.157, .176, .097], [.30, .160, .088], [.41, .156, .088]];
+  const rings = resample(keys, 20).map(([z, w, d]) => ring(add(pelvis, [0, 0, z]), column(R, 0), column(R, 1), w * scale, d * scale));
   const meshes: Mesh[] = [ringMesh(rings)];
   const joints = {} as Record<"left" | "right", { knee: V3; ankle: V3 }>;
   for (const [side, f] of [[-1, p.left], [1, p.right]] as const) {
-    const hip = add(pelvis, apply(R, [side * (.105 + .019 * scale), 0, 0]));
+    const hip = add(pelvis, apply(R, [side * (.080 + .026 * scale), 0, 0]));
     const { ankle, instep, meshes: shoes } = footwear(f, shoe);
     const knee = solveKnee(hip, ankle, f.kneeYaw);
     meshes.push(limb(hip, knee, ankle, instep, scale, p.pelvisYaw), ...shoes);
@@ -221,6 +287,26 @@ function rasterize(meshes: Mesh[], T: M3, width: number, height: number): Uint8A
 }
 
 // ------------------------------------------------------------------ silhouette → model mask
+/** Fill background pockets that are enclosed by the silhouette and smaller than `maxArea` px (a gap between crossed legs is not a feature a real silhouette has). */
+function fillHoles(bin: Float32Array, w: number, h: number, maxArea: number) {
+  const seen = new Uint8Array(w * h), stack: number[] = [], comp: number[] = [];
+  for (let s = 0; s < bin.length; s++) {
+    if (bin[s] > 0.5 || seen[s]) continue;
+    comp.length = 0; let touches = false;
+    seen[s] = 1; stack.push(s);
+    while (stack.length) {
+      const i = stack.pop()!; comp.push(i);
+      const x = i % w, y = (i / w) | 0;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) touches = true;
+      if (x > 0 && bin[i - 1] <= 0.5 && !seen[i - 1]) { seen[i - 1] = 1; stack.push(i - 1); }
+      if (x < w - 1 && bin[i + 1] <= 0.5 && !seen[i + 1]) { seen[i + 1] = 1; stack.push(i + 1); }
+      if (y > 0 && bin[i - w] <= 0.5 && !seen[i - w]) { seen[i - w] = 1; stack.push(i - w); }
+      if (y < h - 1 && bin[i + w] <= 0.5 && !seen[i + w]) { seen[i + w] = 1; stack.push(i + w); }
+    }
+    if (!touches && comp.length <= maxArea) for (const i of comp) bin[i] = 1;
+  }
+}
+
 /** 4-connected components; keep those >= max(18, 1.2 % of the largest).  Returns null if there is no foreground. */
 function dropSpecks(sil: Uint8Array, w: number, h: number): Uint8Array | null {
   const label = new Int32Array(w * h);
@@ -323,27 +409,43 @@ export function renderLegMask(spec: MaskSpec, radius = FEATHER_RADIUS): Float32A
   let sides = false;
   for (let y = 0; y < H * SS && !sides; y++) sides = !!cov[y * SW] || !!cov[y * SW + SW - 1];
   if (!row(0) || row(H * SS - 1) || sides) throw new RigError("The hip should meet the top crop and the remaining silhouette must fit");
-  // The Python tool thresholds the clay render (blur 0.85 px at 2x, Lanczos down to 192x288) at backdrop-5 = 188, where a
-  // surface is 86..180 grey on a 193 backdrop: i.e. a pixel counts once ~10 % of it is covered.  Same thing on the coverage:
-  const soft = feather(cov, SW, H * SS, 0.85);
-  const sil = new Uint8Array(W * H);
+  // Shape rounding.  The Python tool thresholds the clay render at ~10 % coverage, which keeps every polygon corner, the
+  // staircase of the raster and the razor-thin slit between two thighs – the feather then blurs a *hard-edged* shape.
+  // Here the coverage is first smoothed (a Gaussian ≈ a curvature flow: corners get a radius, slits narrower than the
+  // blur close up like they do on a real body, the outline stops being jagged) and turned into a soft edge by a ramp
+  // around 50 %.  The feather below then works on an organic outline.
+  // (done at 192 × 288 on the area-averaged coverage: the sigmas are in pixels of that grid)
+  const c = new Float32Array(W * H);
   for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      const i = 2 * y * SW + 2 * x;
-      if ((soft[i] + soft[i + 1] + soft[i + SW] + soft[i + SW + 1]) / 4 > 0.1) sil[y * W + x] = 1;
-    }
-  const clean = dropSpecks(sil, W, H);
-  if (!clean) throw new RigError("The pose reference has no foreground");
+    for (let x = 0; x < W; x++) { const i = 2 * y * SW + 2 * x; c[y * W + x] = (cov[i] + cov[i + 1] + cov[i + SW] + cov[i + SW + 1]) / 4; }
+  // 1. closing (dilate, then erode, both as blur + threshold): a slit narrower than ~2 × 2.5 px between two thighs, or the
+  //    flat-roofed crotch, becomes the soft arch a real body has instead of a razor-thin hole.
+  const dil = feather(c, W, H, CLOSE_SIGMA);
+  const bin1 = new Float32Array(dil.length);
+  for (let i = 0; i < dil.length; i++) bin1[i] = dil[i] > 0.18 ? 1 : 0;
+  const ero = feather(bin1, W, H, CLOSE_SIGMA);
+  const closed = new Float32Array(ero.length);
+  for (let i = 0; i < ero.length; i++) closed[i] = ero[i] > 0.82 && dil[i] > 0.1 ? 1 : c[i];
+  fillHoles(closed, W, H, HOLE_MAX);
+  // 2. rounding
+  const smooth = feather(closed, W, H, ROUND_SIGMA);
+  const edge = (v: number) => { const t = clip((v - (ROUND_LEVEL - ROUND_BAND)) / (2 * ROUND_BAND), 0, 1); return t * t * (3 - 2 * t); };
+  const sil = new Float32Array(W * H), hard = new Uint8Array(W * H);
+  for (let i = 0; i < sil.length; i++) { const v = edge(smooth[i]); sil[i] = v; if (v > 0.5) hard[i] = 1; }
+  const keep = dropSpecks(hard, W, H);
+  if (!keep) throw new RigError("The pose reference has no foreground");
+  const clean = new Float32Array(W * H);
+  for (let i = 0; i < clean.length; i++) clean[i] = keep[i] ? Math.max(sil[i], 0) : 0;
   let area = 0;
   for (let i = 0; i < clean.length; i++) area += clean[i];
   const frac = area / clean.length;
   if (!(frac >= 0.045 && frac <= 0.84)) throw new RigError("The reference foreground has an invalid area");
   // BOX resize 192x288 -> 96x144 (uint8 like PIL), then feather
-  const small = new Uint8Array(MASK_W * MASK_H);
+  const small = new Float32Array(MASK_W * MASK_H);
   for (let y = 0; y < MASK_H; y++)
     for (let x = 0; x < MASK_W; x++) {
       const i = 2 * y * W + 2 * x;
-      small[y * MASK_W + x] = Math.round(((clean[i] + clean[i + 1] + clean[i + W] + clean[i + W + 1]) * 255) / 4);
+      small[y * MASK_W + x] = ((clean[i] + clean[i + 1] + clean[i + W] + clean[i + W + 1]) * 255) / 4;
     }
   const f = feather(small, MASK_W, MASK_H, radius);
   for (let i = 0; i < f.length; i++) f[i] = Math.round(f[i]) / 255;

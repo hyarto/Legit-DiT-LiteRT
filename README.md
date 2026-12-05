@@ -159,9 +159,12 @@ pytest tests -q
 ### Mask 引导的 Feed(Settings → Endless feed,或 feed 栏上的 🦵 按钮,或 `?mask=1`)
 
 * 用 **Feather Mix V2 mask-refine cfg4**(release 里的 `legit-dit-maskrefine-cfg4.tflite`,HF `82248645` 重新转换,sha256 与 manifest 一致)代替 original cfg4;点开卡片的 8 步精修用 mask-refine cfg8。
-* 腿模 + 羽化已移植为 TypeScript(`web/src/lib/legrig.ts`,对应 HF `mask-refine/leg-mask/leg_rig.py` / `generate_mask.py`,与 Python 生成的 mask IoU 0.998)。6 个姿势 × 多个相机视角 × 3 种体型 × 4 类鞋,首次使用时在空闲时间预渲染并缓存,生成时不再等 CPU 光栅化。
+* 腿模 + 羽化已移植为 TypeScript(`web/src/lib/legrig.ts`,姿势 / 相机 / IK 对应 HF `mask-refine/leg-mask/leg_rig.py` / `generate_mask.py`)。**v2 剪影更圆润、更像真人**(见下图):腿沿平滑中心线扫掠(膝盖是弧线不是折角),大腿—小腿—脚踝按人体比例变化,骨盆底部做成圆拱、髋与大腿衔接(没有髋部台阶和“方顶”的腿缝),鞋是 16 截面 × 32 段放样;栅格先做闭运算(交叉腿之间的细缝/小洞像真人一样合上)、再圆角化并给软边,**然后**才是 2 px 高斯羽化。因此 mask 不再与 Python 版逐像素一致(v1 的 IoU 0.998 仅适用于旧版)。6 个姿势 × 多个相机视角 × 3 种体型 × 4 类鞋,首次使用时在空闲时间预渲染并缓存,生成时不再等 CPU 光栅化。
 * 每张卡:随机选一个 `garment_description`,由它推出 outfit / 颜色 / 材质 / 光泽 / 图案 / 风格;`leg_build`、`shoe_type`、`leg_pose` 由 mask 决定(互相一致),其余属性随机。mask-refine 使用自己的词表 `attributes-maskrefine.json`(global 12 × 19、local 20 × 465)。
 * Settings 里可切换 “Attributes only / Mask-guided”,并预览缓存的姿势;mask-refine cfg4 也出现在离线保存列表里。
+
+![leg mask v1(上)→ v2(下):更圆润、没有髋部台阶和方顶腿缝](docs/leg-mask-v2.png)
+*同样的 24 个 姿势/体型/鞋/视角:上为旧版、下为 v2(96×144 mask,放大 2 倍)*
 
 ![mask-guided feed:左 mask,右 maskrefine-cfg4 4 步 + TAEF2](docs/mask-feed-sample.png)
 *上图由 TS 的 feed 逻辑随机出 6 张卡(labels + mask),用 release 里的真实 `maskrefine-cfg4` + `taef2-decoder` 在 CPU(LiteRT)上 4 步生成。沙箱里没有可运行的 Chromium/GPU,因此浏览器 UI 与 WebGPU 路径没有在这里实测。*
