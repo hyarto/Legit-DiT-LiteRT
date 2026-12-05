@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { cachedNames, clearWeightCache, deleteWeight, loadWeights, type Manifest } from "../lib/assets";
 import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
-import { getFeedSettings, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
+import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { MASK_H, MASK_W, POSE_NAMES, legMask, maskToImageData } from "../lib/legrig";
 import { ensureRuntime } from "../lib/pipeline";
 import { getPwa, promptInstall, refreshStorage, requestPersist, subscribePwa } from "../lib/pwa";
@@ -51,43 +51,60 @@ function PoseThumb({ pose }: { pose: (typeof POSE_NAMES)[number] }) {
   );
 }
 
-/** Settings → Endless feed: plain (original cfg4, random attributes) or mask-guided (Feather Mix V2 cfg4 + a cached leg-pose silhouette). */
+/** One radio-style row of the feed settings. */
+function Choice({ sel, disabled, title, badge, desc, onClick }: { sel: boolean; disabled?: boolean; title: string; badge?: string; desc: string; onClick: () => void }) {
+  return (
+    <button disabled={disabled} onClick={onClick} aria-pressed={sel}
+      className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-40 ${sel ? "border-fuchsia-400/60 bg-fuchsia-400/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"}`}>
+      <div className="flex items-center gap-2 text-sm font-medium text-white">
+        <span className={`inline-block h-3 w-3 shrink-0 rounded-full border ${sel ? "border-fuchsia-300 bg-fuchsia-400" : "border-zinc-500"}`} />{title}
+        {badge && <span className="text-[11px] font-normal text-zinc-500">· {badge}</span>}
+      </div>
+      <div className="mt-0.5 pl-5 text-[11px] text-zinc-400">{desc}</div>
+    </button>
+  );
+}
+
+/**
+ * Settings → Endless feed.  Two independent choices:
+ *   model     – which cfg4 student generates the cards: Original, or the Feather Mix V2 mask-refine model
+ *   guidance  – attributes only, or a cached leg-pose silhouette per card (needs the mask-refine model)
+ */
 export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifest | null; maskReady: boolean }) {
   const fs = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
   const inRelease = !!manifest?.files[FEED_MASK_DIT_FILE];
   const available = inRelease && maskReady;
-  const on = fs.mask && available;
-  const choices = [
-    { id: false, title: "Attributes only", desc: "Original cfg4 student, random attributes – the classic feed" },
-    { id: true, title: "Mask-guided", desc: "Mask-refine cfg4 (Feather Mix V2): every card gets a cached leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment" },
-  ];
+  const flavor = resolveFlavor(fs, available);
+  const refine = flavor !== "plain", guided = flavor === "mask";
+  const mb = (f: string) => (manifest?.files[f] ? fmtMb(manifest.files[f].bytes) : undefined);
   return (
     <section>
       <h3 className="label !mb-2">Endless feed</h3>
+
+      <h4 className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Feed model</h4>
       <div className="grid gap-2">
-        {choices.map((c) => {
-          const disabled = c.id && !available;
-          const sel = on === c.id;
-          return (
-            <button key={String(c.id)} disabled={disabled} onClick={() => setFeedSettings({ mask: c.id })}
-              className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-40 ${sel ? "border-fuchsia-400/60 bg-fuchsia-400/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"}`}>
-              <div className="flex items-center gap-2 text-sm font-medium text-white">
-                <span className={`inline-block h-3 w-3 rounded-full border ${sel ? "border-fuchsia-300 bg-fuchsia-400" : "border-zinc-500"}`} />{c.title}
-                {c.id && manifest?.files[FEED_MASK_DIT_FILE] && <span className="text-[11px] font-normal text-zinc-500">· {fmtMb(manifest.files[FEED_MASK_DIT_FILE].bytes)}</span>}
-              </div>
-              <div className="mt-0.5 pl-5 text-[11px] text-zinc-400">{c.desc}</div>
-            </button>
-          );
-        })}
+        <Choice sel={!refine} title="Original cfg4" badge={mb(FEED_DIT_FILE)} onClick={() => setFeedSettings({ model: "original" })}
+          desc="The classic feed student with the original attribute vocabulary" />
+        <Choice sel={refine} disabled={!available} title="Mask-refine cfg4 (Feather Mix V2)" badge={mb(FEED_MASK_DIT_FILE)} onClick={() => setFeedSettings({ model: "maskrefine" })}
+          desc="Use the mask model as the feed model – works without any silhouette (it is simply told there is no mask) and with the larger mask-refine vocabulary. Its 8-step refine uses mask-refine cfg8" />
       </div>
+
+      <h4 className="mb-1.5 mt-3 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Guidance</h4>
+      <div className="grid gap-2">
+        <Choice sel={!guided} title="Attributes only" onClick={() => setFeedSettings({ mask: false })}
+          desc={refine ? "Random attributes, no silhouette – the mask-refine model draws the legs on its own" : "Random attributes, no silhouette"} />
+        <Choice sel={guided} disabled={!available} title="Silhouette-guided" onClick={() => setFeedSettings({ mask: true })}
+          desc="Every card gets a cached leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment. Needs (and switches to) the mask-refine model" />
+      </div>
+
       {!available && <p className="mt-2 text-[11px] text-amber-300/90">{inRelease ? "Loading the mask-refine vocabulary…" : "This release has no mask-refine feed model."}</p>}
       {available && (
-        <details className="mt-2" open={on}>
+        <details className="mt-2" open={guided}>
           <summary className="cursor-pointer text-[11px] text-zinc-400">Pre-rendered pose pool ({POSE_NAMES.length} poses × several camera views × 3 builds × 4 shoe families)</summary>
           <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">{POSE_NAMES.map((p) => <PoseThumb key={p} pose={p} />)}</div>
         </details>
       )}
-      <p className="mt-2 text-[11px] text-zinc-500">Also switchable with the 🦵 button on the feed bar, or <code>?mask=1</code> / <code>?mask=0</code> in the URL. Switching starts a fresh batch.</p>
+      <p className="mt-2 text-[11px] text-zinc-500">Also switchable with the 🧬 / 🦵 buttons on the feed bar, or <code>?feedmodel=maskrefine</code>, <code>?mask=1</code> / <code>?mask=0</code> in the URL. Switching starts a fresh batch; the models you already saved stay saved.</p>
     </section>
   );
 }

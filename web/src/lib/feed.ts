@@ -1,5 +1,5 @@
 import { PRESETS, randomLabels, sanitize, type Labels, type Vocab } from "./attributes";
-import type { FeedFlavor } from "./config";
+import { flavorModel, type FeedFlavor, type Variant } from "./config";
 import type { MaskSpec } from "./legrig";
 import { attachMask, randomMaskLabels } from "./maskfeed";
 
@@ -15,6 +15,8 @@ export interface FeedItem {
   crop: number;
   title: string;
   tint: string;
+  /** the student family that generated the card (its attributes are in that family's vocabulary) */
+  variant: Variant;
   /** mask-guided feed: the 96×144 leg-pose silhouette (shared with the mask cache – never mutate) and how it was rendered */
   mask?: Float32Array;
   maskSpec?: MaskSpec;
@@ -66,7 +68,7 @@ const pretty = (s: string) => s.replace(/_/g, " ");
 export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: ThemeId, flavor: FeedFlavor = "plain"): FeedItem {
   const rnd = mulberry32((feedSeed * 0x9e3779b1 + index * 0x85ebca6b) >>> 0);
   let labels: Labels;
-  if (theme === "mix") labels = flavor === "mask" ? randomMaskLabels(vocab, rnd) : randomLabels(vocab, rnd);
+  if (theme === "mix") labels = flavor !== "plain" ? randomMaskLabels(vocab, rnd) : randomLabels(vocab, rnd);
   else {
     const preset = PRESETS.filter((p) => p.name !== "Empty")[theme];
     labels = sanitize(vocab, preset.labels);
@@ -80,12 +82,14 @@ export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: T
   // mask-guided: a cached pose silhouette; leg build / shoe / leg pose attributes are made to agree with it
   let mask: Float32Array | undefined, maskSpec: MaskSpec | undefined;
   if (flavor === "mask") ({ labels, mask, spec: maskSpec } = attachMask(vocab, labels, rnd));
+  // mask-refine model without a silhouette: the leg pose is just another random attribute
+  if (flavor === "refine" && !labels.local.leg_pose && vocab.local.leg_pose?.length && rnd() < 0.6) labels.local.leg_pose = vocab.local.leg_pose[Math.floor(rnd() * vocab.local.leg_pose.length)];
   const seed = Math.floor(rnd() * 2147483646) + 1;
   const crop = CROPS[Math.floor(rnd() * CROPS.length)];
   const color = labels.local.garment_color ?? "";
   const title = [color, labels.global.outfit, labels.global.style].filter(Boolean).map(pretty).join(" · ") || "outfit";
   return {
-    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", mask, maskSpec,
+    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", variant: flavorModel(flavor), mask, maskSpec,
     state: "queued", step: 0, rstage: "idle", rstep: 0,
   };
 }

@@ -153,10 +153,11 @@ export default function App() {
   }, []);
 
   const openInStudio = useCallback((it: FeedItem) => {
-    // a mask-guided feed card goes back as mask-refine + its pose silhouette; a plain one as the original student
-    const asMask = !!it.mask && !!maskVocab;
-    setLabels(it.labels); setSeed(it.seed); setVariant(asMask ? "maskrefine" : "original");
-    if (asMask) setTimeout(() => maskRef.current?.load(it.mask!), 0);
+    // a card made by the mask-refine model goes back as mask-refine (its attributes are in that vocabulary), with its pose
+    // silhouette if it had one; a plain one as the original student
+    const asRefine = it.variant === "maskrefine" && !!maskVocab;
+    setLabels(it.labels); setSeed(it.seed); setVariant(asRefine ? "maskrefine" : "original");
+    if (asRefine && it.mask) setTimeout(() => maskRef.current?.load(it.mask!), 0);
     switchMode("studio");
     window.scrollTo(0, 0);
   }, [switchMode, maskVocab]);

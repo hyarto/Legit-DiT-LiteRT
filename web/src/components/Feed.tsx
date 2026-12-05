@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Manifest } from "../lib/assets";
 import type { Vocab } from "../lib/attributes";
-import { PREFETCH_SCREENS, PREFETCH_SCREENS_WASM, feedFile, hqFile, type FeedFlavor, type HqKind } from "../lib/config";
-import { getFeedSettings, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
+import { PREFETCH_SCREENS, PREFETCH_SCREENS_WASM, feedFile, flavorModel, hqFile, type FeedFlavor, type HqKind } from "../lib/config";
+import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { prewarmMasks } from "../lib/legrig";
 import { FeedEngine, type EngineStatus, type Key } from "../lib/engine";
 import { FeedStore, THEMES, bestUrl, geometry, masonry, quality, type FeedItem, type ThemeId } from "../lib/feed";
@@ -30,8 +30,8 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
   // Settings → Endless feed → mask guidance: Feather Mix V2 students + a pre-rendered leg-pose silhouette per card
   const fset = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
   const maskAvailable = !!maskVocab && !!manifest.files[feedFile("mask")];
-  const flavor: FeedFlavor = fset.mask && maskAvailable ? "mask" : "plain";
-  const feedVocab = flavor === "mask" ? maskVocab! : vocab;
+  const flavor: FeedFlavor = resolveFlavor(fset, maskAvailable);
+  const feedVocab = flavorModel(flavor) === "maskrefine" ? maskVocab! : vocab;
   const [theme, setTheme] = useState<ThemeId>("mix");
   const [store, setStore] = useState(() => new FeedStore(feedVocab, newSeed(), "mix", flavor));
   const [hqKind, setHqKind] = useState<HqKind>(lowMemory || !manifest.files[hqFile(flavor, "cfg8")] ? "cfg4" : "cfg8");
@@ -199,10 +199,17 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
             ))}
             <button className="chip shrink-0 whitespace-nowrap py-1.5 text-sm" onClick={() => restart(theme)} title="new random batch">🎲 Shuffle</button>
             <button
+              className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${flavorModel(flavor) === "maskrefine" ? "chip-on" : ""} ${maskAvailable ? "" : "opacity-40"}`}
+              disabled={!maskAvailable}
+              aria-pressed={flavorModel(flavor) === "maskrefine"}
+              onClick={() => setFeedSettings({ model: flavorModel(flavor) === "maskrefine" ? "original" : "maskrefine" })}
+              title={maskAvailable ? "Use the Feather Mix V2 mask-refine model for the feed (no silhouette needed – see Settings → Endless feed)" : "The release has no mask-refine feed model"}
+            >🧬 Mask model</button>
+            <button
               className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${flavor === "mask" ? "chip-on" : ""} ${maskAvailable ? "" : "opacity-40"}`}
               disabled={!maskAvailable}
               aria-pressed={flavor === "mask"}
-              onClick={() => setFeedSettings({ mask: !fset.mask })}
+              onClick={() => setFeedSettings({ mask: flavor !== "mask" })}
               title={maskAvailable ? "Mask-guided feed: Feather Mix V2 students + a leg-pose silhouette per card (also in Settings)" : "The release has no mask-refine feed model"}
             >🦵 Mask guide</button>
           </div>
@@ -288,7 +295,7 @@ function LoadBanner({ s, flavor }: { s: EngineStatus; flavor: FeedFlavor }) {
         <div className="mb-2 font-medium text-white">Loading the feed models…</div>
         {parts.map(({ k, m }) => (
           <div key={k} className="mb-1.5 text-[11px] text-zinc-400">
-            <div className="flex justify-between"><span>{k === "fast" ? `4-step DiT (${flavor === "mask" ? "mask-refine cfg4" : "cfg4"})` : "TAEF2 decoder"}</span>
+            <div className="flex justify-between"><span>{k === "fast" ? `4-step DiT (${flavorModel(flavor) === "maskrefine" ? "mask-refine cfg4" : "cfg4"})` : "TAEF2 decoder"}</span>
               <span>{m.state === "downloading" ? `${mb(m.loaded)}/${mb(m.total)} MB` : m.state === "compiling" ? "compiling…" : m.state === "ready" ? "ready" : m.state === "downloaded" ? "downloaded" : m.state === "error" ? "error" : "…"}</span></div>
             <div className="h-1 overflow-hidden rounded bg-white/10"><div className="h-full bg-violet-400 transition-all" style={{ width: `${m.state === "ready" || m.state === "compiling" ? 100 : (m.loaded / Math.max(m.total, 1)) * 100}%` }} /></div>
           </div>
@@ -322,9 +329,9 @@ function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, onClose }: {
     <div className="fixed inset-x-0 bottom-0 z-40 rounded-t-2xl border border-white/10 bg-zinc-950/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur animate-[sheet_.2s_ease-out_both] sm:inset-x-auto sm:bottom-3 sm:left-3 sm:w-[300px] sm:rounded-2xl sm:pb-3">
       <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">Feed engine <button className="chip !py-0" onClick={onClose}>✕</button></div>
       <div className="space-y-1">
-        {row("fast", flavor === "mask" ? "4-step DiT · mask-refine cfg4" : "4-step DiT · cfg4")}
+        {row("fast", flavorModel(flavor) === "maskrefine" ? "4-step DiT · mask-refine cfg4" : "4-step DiT · cfg4")}
         {row("dec", "TAEF2 decoder")}
-        {row("hq", `8-step DiT · ${flavor === "mask" ? "mask-refine " : ""}${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
+        {row("hq", `8-step DiT · ${flavorModel(flavor) === "maskrefine" ? "mask-refine " : ""}${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
       </div>
       <div className="mt-2 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
         {s.backend ?? "…"} · {s.precision} · {n} cards laid out · {g.cols}×{Math.round(g.perScreen / g.cols)} per screen

@@ -92,18 +92,26 @@ export const HQ_FILES: Record<HqKind, string> = { cfg8: DIT_FILE.original, cfg4:
 
 // ------------------------------------------------------------------ mask-guided feed (Feather Mix V2 students)
 /**
- * The feed has two flavours:  `plain` = attribute-only original students (the default),  `mask` = the Feather Mix V2
- * mask-refine students, every card guided by a pre-rendered leg-pose silhouette (src/lib/legrig.ts) + random attributes.
+ * The feed has three flavours (model × guidance):
+ *   `plain`  original students, random attributes (the classic feed)
+ *   `refine` the Feather Mix V2 mask-refine students *without* a silhouette (`pose_present = 0`): random attributes
+ *            drawn from the mask-refine vocabulary – the mask model used as a plain endless-feed model
+ *   `mask`   the same mask-refine students, every card guided by a pre-rendered leg-pose silhouette (src/lib/legrig.ts)
  * The mask-refine students have their own, larger attribute vocabulary (`attributes-maskrefine.json`, per-variant I/O spec
  * in `manifest.dit_variants`).
  */
-export type FeedFlavor = "plain" | "mask";
-export const MASK_ATTRIBUTES_FILE = "attributes-maskrefine.json";
+export type FeedFlavor = "plain" | "refine" | "mask";
+/** which student family a flavour runs */
+export const flavorModel = (f: FeedFlavor): Variant => (f === "plain" ? "original" : "maskrefine");
+/** does every card carry a pose silhouette? */
+export const flavorMasked = (f: FeedFlavor) => f === "mask";
 export const FEED_MASK_DIT_FILE = "legit-dit-maskrefine-cfg4.tflite";
-export const feedFile = (f: FeedFlavor) => (f === "mask" ? FEED_MASK_DIT_FILE : FEED_DIT_FILE);
-export const hqFile = (f: FeedFlavor, k: HqKind) => (f === "mask" ? (k === "cfg8" ? DIT_FILE.maskrefine : FEED_MASK_DIT_FILE) : HQ_FILES[k]);
+export const MASK_ATTRIBUTES_FILE = "attributes-maskrefine.json";
+export const feedFile = (f: FeedFlavor) => (flavorModel(f) === "maskrefine" ? FEED_MASK_DIT_FILE : FEED_DIT_FILE);
+export const hqFile = (f: FeedFlavor, k: HqKind) => (flavorModel(f) === "maskrefine" ? (k === "cfg8" ? DIT_FILE.maskrefine : FEED_MASK_DIT_FILE) : HQ_FILES[k]);
 /** `dit_variants` key of the feed's 4-step model (its one-hot sizes / vocabulary) */
-export const feedVariantKey = (f: FeedFlavor) => (f === "mask" ? "maskrefine-cfg4" : "original-cfg4");
+export const feedVariantKey = (f: FeedFlavor) => (flavorModel(f) === "maskrefine" ? "maskrefine-cfg4" : "original-cfg4");
+
 /** How many whole screens below the current one are pre-generated (WebGPU; Wasm is ~100x slower, so 1 there). */
 export const PREFETCH_SCREENS = 5;
 export const PREFETCH_SCREENS_WASM = 1;
