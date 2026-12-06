@@ -457,7 +457,7 @@ export class FeedEngine {
     const store = this.store; // an atom that outlives a shuffle must not write into the new batch (ids are reused)
     const ids = jobs.map((j) => `#${j.item.id}`).join(" ");
     return {
-      name: `feed ${ids} step ${jobs.map((j) => j.i + 1).join("/")}/${FEED_STEPS}${this.B > 1 ? ` (batch ${this.B})` : ""}`, kind: "feed", feedJobs: jobs,
+      name: `feed ${ids} step ${jobs.map((j) => j.i + 1).join(",")} of ${FEED_STEPS}${this.B > 1 ? ` (batch ${this.B})` : ""}`, kind: "feed", feedJobs: jobs,
       run: async () => {
         for (const j of jobs) this.feedBegin(j, store);
         await this.ditBatch(this.loaded.fast!, jobs, "feed");

@@ -29,7 +29,9 @@ interface Props {
 }
 
 const mb = (n: number) => (n / 1e6).toFixed(0);
-const newSeed = () => Math.floor(Math.random() * 1e9) + 1;
+/** `?feedseed=N` pins the card sequence (used by the batch-vs-single parity test) */
+const FIXED_SEED = typeof location !== "undefined" ? Number(new URLSearchParams(location.search).get("feedseed")) || 0 : 0;
+const newSeed = () => FIXED_SEED || Math.floor(Math.random() * 1e9) + 1;
 
 export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precision, lowMemory, log, onStudio }: Props) {
   // Settings → Endless feed → mask guidance: Feather Mix V2 students + a pre-rendered leg-pose silhouette per card
