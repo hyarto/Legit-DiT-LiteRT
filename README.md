@@ -199,6 +199,31 @@ PW_DIR=... node scripts/feed-scroll-test.mjs                                    
 
 > 同样的诚实声明:沙箱没有真 GPU,feed 里的 DiT 没有在 WebGPU 上跑过(软件 WebGPU 要 4–5 GB);cfg4 与 cfg8 是同一结构、同一套算子,cfg8 的 WebGPU 全加速结论适用。
 
+### Feed 推理设置:fp16 与批量推理(Settings → Feed inference)
+
+**GPU 精度(仅 feed)**:Auto(GPU 有 `shader-f16` 且之前没在这块 GPU 上失败过就用 fp16)/ **Allow fp16** / fp32 only。fp16 出现 NaN / 全常数输出时,整个 feed 自动切回 fp32 并重算在途卡片;Auto 会记住"这块适配器上 fp16 不行"(可在设置里忘掉)。没有 `shader-f16` 的 GPU 上 fp16 选项直接禁用(否则 LiteRT.js 会生成无效 WGSL、GPU 静默返回 0)。URL:`?feedprec=auto|fp16|fp32`。
+
+**批量推理**:release 里多了同权重的静态 batch 版本 `legit-dit-{original,maskrefine}-cfg4-b{2,4}.tflite` 和 `legit-taef2-decoder-b{2,4}.tflite`(`scripts/convert.py --batch 2 4`,`legit_litert/dit.py` 的 `batch` 参数)。批里的每个样本有**自己的** `t / dt / 属性 / pose mask / pose_present`,所以处于不同步数的卡片可以放进同一次调用;不满一批时用第 0 个样本补位(输出丢弃)。feed 调度:一次 DiT 调用推进最多 N 张卡(各自的步数),解码时凑够 N 张就用 batch 解码器;点开卡片的 8 步精修(cfg4×8 时)占一个槽位,其余槽位给最近的 feed 卡片,不浪费。
+
+**安全内存**:浏览器**无法**得知空闲 GPU 显存,所以做成设置:*GPU memory budget*(MB,默认 Auto = `navigator.deviceMemory` 的 30%,上限 3 GB、下限 768 MB;`?mem=<MB>`)。页面按 `权重(文件大小,fp16 也按 fp32 计) + 激活峰值×batch(fp16 减半、×1.5 余量) + TAEF2 解码器 + 8 步 cfg8(如果是独立文件) + 256 MB 运行时` 估算每个 batch 的占用(`act_peak_bytes` 来自转换时对 tflite 图的活跃张量分析,写在 manifest 里),**超过预算的 batch 不会被使用**(设置里有每档估算条形图)。`?batch=<n>|auto`;Auto 在跑过基准之前保持 1,CPU(Wasm)上也保持 1。设置里的 **⏱ Benchmark batch sizes** 会在你的设备上逐个下载 / 编译 b1、b2、b4(同一时刻只驻留一个 DiT,feed 暂停),测 DiT 一次调用的耗时、N 张逐张解码 vs batch 解码、以及批量输出与单张输出的最大差;"每张成品卡"(4 步 DiT + 解码)至少快 8% 才会把 Auto 设为该 batch。
+
+| 实测(真实 cfg4 权重) | 结果 |
+|---|---|
+| batch 版 vs b1(CPU tflite,每个槽位,互换两个样本检查槽位独立) | DiT b2 / b4、TAEF2 decoder b2 / b4:**最大绝对误差 0.0**(`docs/verify_report_batch.json`,release 里也有 `verify_report_batch_*.json`) |
+| CPU(XNNPACK,2 线程)DiT 每样本耗时 | b1 92.1 ms → b2 84.3 ms(**1.09×**)→ b4 79.4 ms(**1.16×**) |
+| CPU 解码器每样本耗时 | b1 166 ms,b2 / b4 **0.99×**(没有收益,CPU 已被算力吃满) |
+| 激活峰值(fp32,单样本,活跃张量分析) | DiT **10.4 MB**,TAEF2 解码器 **65.8 MB**;权重 243 MB 才是大头,所以 b4 的 DiT 只多 ≈31 MB(解码器 b4 ≈ +200 MB,是批量里最贵的部分) |
+| 无头 Chromium(Wasm),`?feedseed` 固定同一个 feed,batch 1 vs batch 4(`web/scripts/batch-test.mjs --mode parity`) | 前 4 张卡**逐像素相同**(max Δ = 0),batch 4 的调度日志里确实是 `feed #0 #1 #2 #3 … (batch 4)`、混合步数 |
+
+> 诚实声明:**WebGPU 上的加速没有在沙箱里测到**(没有真 GPU,软件 WebGPU 没有 `shader-f16` 且要 4–5 GB)。CPU 数字说明"批量几乎不改变算力瓶颈"(+9% ~ +16%);GPU 上的潜在收益来自少量的"每次调用固定开销"(读回同步、每个原子后等一帧)和更好的占用率,这取决于设备,所以做成了设备上的基准而不是默认开启。沙箱(cgroup 1.6 GB)里,设置页的基准在无头 Chromium 中被 OOM kill(DiT 权重编译 + 首次运行时 Wasm 堆约 1.5 GB),所以**基准 UI 只做了类型检查,没有端到端跑通**;批量 feed 本身在同样的环境里跑通了(上表最后一行)。fp16 同样没法在软件 WebGPU 上验证,依据是之前的 CPU fp16 模拟 + 失败时回退 fp32 的逻辑。
+
+```bash
+# 导出 batch 版(与 b1 同权重)并验证
+python scripts/convert.py --source Legit-DiT --out dist --parts dit taef2-decoder --variants original-cfg4 maskrefine-cfg4 --batch 2 4 --merge-manifest
+python scripts/verify_batch.py --single legit-dit-original-cfg4.tflite --batched dist/legit-dit-original-cfg4-b2.tflite dist/legit-dit-original-cfg4-b4.tflite
+python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/*.tflite     # act_peak_bytes
+```
+
 ### 下载源:Vercel / ghproxy
 
 权重从 GitHub pre-release 拉取。设置(⚙)里可选 **Auto**(先走同源 `/api/asset`,慢或不通再换 ghproxy 镜像)、**ghproxy**(公共 GitHub 镜像,国内通常更快;可测速、可指定镜像、可填自定义镜像前缀)、**Vercel**。所有来源都用 `manifest.json` 里的 sha256 校验,镜像返回错误/过期字节只会换下一个源。URL 参数:`?source=auto|vercel|ghproxy`、`?ghproxy=https://my-mirror`。

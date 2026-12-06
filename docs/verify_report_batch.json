@@ -1,0 +1,136 @@
+{
+ "dit": {
+  "single": {
+   "file": "b1-original-cfg4.tflite",
+   "cpu": {
+    "batch": 1,
+    "ms_per_call": 92.06927000002452,
+    "ms_per_sample": 92.06927000002452
+   },
+   "memory": {
+    "peak": 10437012,
+    "biggest_tensor": 2654208,
+    "ops": 1033
+   }
+  },
+  "batched": [
+   {
+    "file": "legit-dit-original-cfg4-b2.tflite",
+    "parity": {
+     "batch": 2,
+     "max_abs_per_slot": [
+      0.0,
+      0.0
+     ],
+     "max_abs": 0.0,
+     "ref_absmean": 0.6503366529941559,
+     "swap_independence_max_abs": 0.0
+    },
+    "cpu": {
+     "batch": 2,
+     "ms_per_call": 168.5225139999602,
+     "ms_per_sample": 84.2612569999801,
+     "speedup_vs_b1": 1.092664330892266
+    },
+    "memory": {
+     "peak": 20874024,
+     "biggest_tensor": 5308416,
+     "ops": 1041
+    }
+   },
+   {
+    "file": "legit-dit-original-cfg4-b4.tflite",
+    "parity": {
+     "batch": 4,
+     "max_abs_per_slot": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "max_abs": 0.0,
+     "ref_absmean": 0.7052494287490845,
+     "swap_independence_max_abs": 0.0
+    },
+    "cpu": {
+     "batch": 4,
+     "ms_per_call": 317.59343299995635,
+     "ms_per_sample": 79.39835824998909,
+     "speedup_vs_b1": 1.159586571174942
+    },
+    "memory": {
+     "peak": 41748048,
+     "biggest_tensor": 10616832,
+     "ops": 1041
+    }
+   }
+  ]
+ },
+ "taef2_decoder": {
+  "single": {
+   "file": "b1-taef2-decoder.tflite",
+   "cpu": {
+    "batch": 1,
+    "ms_per_call": 166.2286480000148,
+    "ms_per_sample": 166.2286480000148
+   },
+   "memory": {
+    "peak": 65802240,
+    "biggest_tensor": 14155776,
+    "ops": 96
+   }
+  },
+  "batched": [
+   {
+    "file": "legit-taef2-decoder-b2.tflite",
+    "parity": {
+     "batch": 2,
+     "max_abs_per_slot": [
+      0.0,
+      0.0
+     ],
+     "max_abs": 0.0,
+     "ref_absmean": 0.2286645472049713,
+     "swap_independence_max_abs": 0.0
+    },
+    "cpu": {
+     "batch": 2,
+     "ms_per_call": 336.8724360000215,
+     "ms_per_sample": 168.43621800001074,
+     "speedup_vs_b1": 0.9868937332706211
+    },
+    "memory": {
+     "peak": 131604480,
+     "biggest_tensor": 28311552,
+     "ops": 96
+    }
+   },
+   {
+    "file": "legit-taef2-decoder-b4.tflite",
+    "parity": {
+     "batch": 4,
+     "max_abs_per_slot": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "max_abs": 0.0,
+     "ref_absmean": 0.23349493369460106,
+     "swap_independence_max_abs": 0.0
+    },
+    "cpu": {
+     "batch": 4,
+     "ms_per_call": 674.7826839999789,
+     "ms_per_sample": 168.69567099999472,
+     "speedup_vs_b1": 0.9853758962197673
+    },
+    "memory": {
+     "peak": 263208960,
+     "biggest_tensor": 56623104,
+     "ops": 96
+    }
+   }
+  ]
+ }
+}
