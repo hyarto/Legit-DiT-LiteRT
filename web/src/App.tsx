@@ -6,7 +6,7 @@ import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Lab
 import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, DIT_FILE, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
-import { FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
+import { FeedInferenceSection, FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
 import { BUILD, applyUpdate, buildLabel, dismissJustUpdated, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
 import { getSettings } from "./lib/source";
 
@@ -205,6 +205,7 @@ export default function App() {
         <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
           <div className="space-y-5">
             <FeedSettingsSection manifest={manifest} maskReady={!!maskVocab} />
+            <FeedInferenceSection manifest={manifest} maskReady={!!maskVocab} studioPrecision={precision} choice={choice} lowMemory={lowMemory} />
             <OfflineSettings manifest={manifest} />
             <SourceSettings />
             <div className="flex gap-2 text-sm">

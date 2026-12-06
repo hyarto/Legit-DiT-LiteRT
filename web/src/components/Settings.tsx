@@ -5,7 +5,13 @@ import { cachedNames, clearWeightCache, deleteWeight, loadWeights, type Manifest
 import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
 import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { MASK_H, MASK_W, POSE_NAMES, legMask, maskToImageData } from "../lib/legrig";
-import { ensureRuntime } from "../lib/pipeline";
+import { ensureRuntime, webgpuUsable, type BackendChoice } from "../lib/pipeline";
+import { runFeedBench, benchCost } from "../lib/feedBench";
+import {
+  autoBudgetMB, availableBatches, benchKey, budgetMB, chooseBatch, footprintMB, getBenchState, getFeedPerf, setBenchState, setFeedPerf,
+  subscribeBench, subscribeFeedPerf, type PrecisionPref,
+} from "../lib/feedPerf";
+import { batchName, feedFile, hqFile } from "../lib/config";
 import { BUILD, applyUpdate, buildLabel, checkForUpdate, getPwa, promptInstall, refreshStorage, repairApp, requestPersist, subscribePwa } from "../lib/pwa";
 import {
   MIRRORS, getActiveSource, getSettings, normalizeMirror, setSettings, subscribeSource, testMirrors,
@@ -64,6 +70,138 @@ function Choice({ sel, disabled, title, badge, desc, onClick }: { sel: boolean; 
       </div>
       <div className="mt-0.5 pl-5 text-[11px] text-zinc-400">{desc}</div>
     </button>
+  );
+}
+
+const PREC_ROWS: { id: PrecisionPref; title: string; desc: string }[] = [
+  { id: "auto", title: "Auto", desc: "fp16 when the GPU supports it (shader-f16) and it has not failed here before, else fp32" },
+  { id: "fp16", title: "Allow fp16", desc: "Half-precision GPU math for the feed: faster, half the activation memory. If it produces NaN / blank output the feed switches itself to fp32" },
+  { id: "fp32", title: "fp32 only", desc: "Full precision – slowest, always safe" },
+];
+
+/**
+ * Settings → Endless feed → Inference: feed-only GPU precision, batch size and the GPU-memory budget the batch is checked against.
+ * Browsers cannot report free GPU memory, so the footprint is an estimate (file size + measured activation peak × batch) and the
+ * budget is a setting; the benchmark measures what batching really buys on this device.
+ */
+export function FeedInferenceSection({ manifest, maskReady, studioPrecision, choice, lowMemory }: { manifest: Manifest | null; maskReady: boolean; studioPrecision: "fp16" | "fp32"; choice: BackendChoice; lowMemory: boolean }) {
+  const perf = useSyncExternalStore(subscribeFeedPerf, getFeedPerf);
+  const bench = useSyncExternalStore(subscribeBench, getBenchState);
+  const fs = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
+  const [gpu, setGpu] = useState<{ ok: boolean; f16: boolean; adapter: string } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const cancel = useRef(false);
+  useEffect(() => { let off = false; webgpuUsable().then((g) => { if (!off) setGpu({ ok: g.ok, f16: !!g.f16, adapter: g.adapter ?? "" }); }); return () => { off = true; }; }, []);
+
+  const flavor = resolveFlavor(fs, !!manifest?.files[FEED_MASK_DIT_FILE] && maskReady);
+  const hq = lowMemory || !manifest?.files[hqFile(flavor, "cfg8")] ? "cfg4" : "cfg8";
+  const adapter = gpu?.adapter ?? "";
+  const effPrec: "fp16" | "fp32" = perf.precision === "auto" ? (studioPrecision === "fp16" && !perf.fp16Bad.includes(adapter) ? "fp16" : "fp32") : perf.precision;
+  const backend = choice === "wasm" || !gpu?.ok ? "wasm" : "webgpu";
+  const avail = availableBatches(manifest, flavor);
+  const bc = chooseBatch(perf, manifest, flavor, effPrec, hq, adapter, backend);
+  const budget = budgetMB(perf);
+  const summary = perf.bench.find((b) => b.key === benchKey(adapter, effPrec, flavor));
+  const f16Missing = !!gpu?.ok && !gpu.f16;
+  const dlBytes = manifest ? avail.filter((b) => b > 1).reduce((n, b) => n + (manifest.files[batchName(feedFile(flavor), b)]?.bytes ?? 0) + (manifest.files[batchName("legit-taef2-decoder.tflite", b)]?.bytes ?? 0), 0) : 0;
+
+  const run = async () => {
+    if (!manifest || bench.running) return;
+    cancel.current = false; setErr(null);
+    setBenchState({ running: true, msg: "starting…" });
+    try {
+      const r = await runFeedBench({ manifest, flavor, hq, precision: effPrec, choice, budgetMB: budget, onStatus: (m) => setBenchState({ msg: m }), isCancelled: () => cancel.current });
+      setFeedPerf({ bench: [r, ...getFeedPerf().bench.filter((b) => b.key !== r.key)].slice(0, 8) });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally { setBenchState({ running: false, msg: "" }); }
+  };
+
+  return (
+    <section>
+      <h3 className="label !mb-2">Feed inference</h3>
+      <h4 className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-zinc-500">GPU precision (feed only)</h4>
+      <div className="grid gap-2">
+        {PREC_ROWS.map((r) => (
+          <Choice key={r.id} sel={perf.precision === r.id} disabled={r.id === "fp16" && f16Missing} title={r.title} badge={r.id === "auto" ? `now ${effPrec}` : undefined}
+            onClick={() => setFeedPerf({ precision: r.id })} desc={r.id === "fp16" && f16Missing ? "This GPU has no shader-f16 – fp16 would give garbage, so it is unavailable here" : r.desc} />
+        ))}
+      </div>
+      {perf.fp16Bad.includes(adapter) && perf.precision === "auto" && (
+        <p className="mt-1.5 text-[11px] text-amber-300/90">fp16 failed on this GPU before, so Auto uses fp32. <button className="underline" onClick={() => setFeedPerf({ fp16Bad: perf.fp16Bad.filter((a) => a !== adapter) })}>Forget that</button></p>
+      )}
+
+      <h4 className="mb-1.5 mt-3 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Batch size (cards per GPU call)</h4>
+      <div className="flex flex-wrap gap-2">
+        {[0, 1, 2, 4].map((b) => {
+          const have = b === 0 || avail.includes(b);
+          return (
+            <button key={b} disabled={!have} onClick={() => setFeedPerf({ batch: b })} className={`chip !py-1.5 text-xs ${perf.batch === b ? "chip-on" : ""} ${have ? "" : "opacity-40"}`}
+              title={have ? undefined : "not in the release"}>{b === 0 ? "Auto" : b === 1 ? "1 (off)" : `${b}`}</button>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[11px] text-zinc-400">
+        Using <b className="text-zinc-200">batch {bc.batch}</b>{perf.batch === 0 ? (summary ? ` (Auto → benchmark result: ${summary.best})` : " (Auto stays at 1 until you run the benchmark – batching is not guaranteed to help)") : ""}.
+        {backend === "wasm" ? " On the CPU (Wasm) backend batching is a ~1.1× gain at most; Auto keeps 1 there." : ""}
+        {bc.note ? <span className="text-amber-300/90"> {bc.note}.</span> : null}
+      </p>
+
+      <h4 className="mb-1.5 mt-3 text-[11px] font-medium uppercase tracking-wide text-zinc-500">GPU memory budget</h4>
+      <div className="flex items-center gap-2">
+        <input className="field !w-28" type="number" min={256} step={128} placeholder={`auto (${autoBudgetMB()})`} value={perf.memMB || ""}
+          onChange={(e) => setFeedPerf({ memMB: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} aria-label="GPU memory budget in MB" />
+        <span className="text-xs text-zinc-400">MB</span>
+        {perf.memMB > 0 && <button className="chip !py-1 text-[11px]" onClick={() => setFeedPerf({ memMB: 0 })}>Auto</button>}
+      </div>
+      <p className="mt-1.5 text-[11px] text-zinc-500">
+        Browsers cannot tell how much GPU memory is free, so this is <i>your</i> limit: the page estimates what each batch size needs and never uses one that exceeds it. Auto = 30 % of the device memory the browser reports ({autoBudgetMB()} MB here).
+      </p>
+      {manifest && avail.length > 0 && (
+        <ul className="mt-2 space-y-1 rounded-xl border border-white/5 bg-black/30 p-2 text-[11px]">
+          {avail.map((b) => {
+            const fp = footprintMB(manifest, flavor, b, effPrec, hq);
+            const over = fp.total > budget;
+            return (
+              <li key={b} className="grid grid-cols-[3.5rem_1fr_auto] items-center gap-2">
+                <span className={bc.batch === b ? "font-medium text-fuchsia-300" : "text-zinc-300"}>batch {b}</span>
+                <span className="h-1.5 overflow-hidden rounded-full bg-white/10"><span className={`block h-full ${over ? "bg-red-400" : "bg-emerald-400"}`} style={{ width: `${Math.min(100, (fp.total / budget) * 100)}%` }} /></span>
+                <span className={over ? "text-red-300" : "text-zinc-400"} title={`weights ${Math.round(fp.weights)} + activations ${Math.round(fp.acts)} + decoders ${Math.round(fp.decoder)}${fp.hq ? ` + 8-step model ${Math.round(fp.hq)}` : ""} + runtime ${fp.overhead}`}>≈{Math.round(fp.total)} MB</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {bench.running
+          ? <button className="chip !py-1.5 text-xs" onClick={() => { cancel.current = true; }}>Stop</button>
+          : <button className="chip !py-1.5 text-xs" disabled={!manifest || avail.length < 2} onClick={() => void run()}>⏱ Benchmark batch sizes</button>}
+        <span className="text-[11px] text-zinc-500">{bench.running ? bench.msg : avail.length < 2 ? "this release has no batched models" : `downloads ≈${fmtMb(dlBytes)} once (cached), pauses the feed meanwhile`}</span>
+      </div>
+      {err && <p className="mt-1.5 text-[11px] text-red-300">{err}</p>}
+      {summary && (
+        <div className="mt-2 rounded-xl border border-white/5 bg-black/30 p-2 text-[11px]">
+          <div className="mb-1 text-zinc-400">{summary.backend} · {summary.precision} · {new Date(summary.at).toLocaleString()} · per finished card (4 DiT steps + decode)</div>
+          <table className="w-full text-left">
+            <thead className="text-zinc-500"><tr><th>batch</th><th>DiT call</th><th>per card</th><th>speed-up</th><th>max Δ</th></tr></thead>
+            <tbody>
+              {summary.rows.map((r) => {
+                const base = summary.rows.find((x) => x.batch === 1 && !x.skipped);
+                const sp = base && !r.skipped && r.ms > 0 ? benchCost(base) / benchCost(r) : 0;
+                return r.skipped
+                  ? <tr key={r.batch}><td>{r.batch}</td><td colSpan={4} className="text-amber-300/90">{r.skipped}</td></tr>
+                  : <tr key={r.batch} className={summary.best === r.batch ? "text-fuchsia-300" : "text-zinc-300"}>
+                      <td>{r.batch}</td><td>{r.ms.toFixed(0)} ms</td><td>{benchCost(r).toFixed(0)} ms</td><td>{sp ? `${sp.toFixed(2)}×` : "—"}</td><td>{r.batch > 1 ? r.maxDiff.toExponential(1) : "—"}</td>
+                    </tr>;
+              })}
+            </tbody>
+          </table>
+          <p className="mt-1 text-zinc-500">Best: <b className="text-zinc-300">{summary.best === 1 ? "no batching (< 8 % gain)" : `batch ${summary.best}`}</b>. “max Δ” = batched vs single-card DiT output on the same inputs.</p>
+          {summary.best !== bc.batch && perf.batch !== 0 && <button className="chip mt-1 !py-1 text-[11px]" onClick={() => setFeedPerf({ batch: 0 })}>Use Auto (benchmark result)</button>}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -192,6 +330,10 @@ export function SourceSettings() {
 const MODEL_ROWS: { file: string; title: string; note: string }[] = [
   { file: FEED_DIT_FILE, title: "Feed model (cfg4)", note: "endless feed + its 8-step refine" },
   { file: FEED_MASK_DIT_FILE, title: "Feed model · Mask-refine cfg4", note: "mask-guided endless feed (Feather Mix V2)" },
+  { file: batchName(FEED_DIT_FILE, 2), title: "Feed model ×2 batch", note: "optional – 2 cards per GPU call (Feed inference)" },
+  { file: batchName(FEED_DIT_FILE, 4), title: "Feed model ×4 batch", note: "optional – 4 cards per GPU call (Feed inference)" },
+  { file: batchName(FEED_MASK_DIT_FILE, 2), title: "Feed model · Mask-refine ×2 batch", note: "optional" },
+  { file: batchName(FEED_MASK_DIT_FILE, 4), title: "Feed model · Mask-refine ×4 batch", note: "optional" },
   { file: DECODER_FILES.taef2, title: "TAEF2 decoder", note: "tiny latent → image decoder (feed + Studio)" },
   { file: DIT_FILE.original, title: "Studio · Original cfg8", note: "best 8-step quality" },
   { file: DIT_FILE.maskrefine, title: "Studio · Mask-refine cfg8", note: "pose-silhouette guidance" },

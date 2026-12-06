@@ -17,11 +17,13 @@ def _rand_inputs(details: dict, seed: int):
     """Random but valid inputs for any signature of a DiT file (shapes taken from the model itself)."""
     r = np.random.default_rng(seed)
     out = {}
-    b = details["x"]["shape"][0]
+    b = next(iter(details.values()))["shape"][0]
     for k, d in details.items():
         shp = tuple(int(s) for s in d["shape"])
-        if k == "x":
+        if k in ("x", "latent"):
             out[k] = r.standard_normal(shp).astype(np.float32)
+        elif k == "image":
+            out[k] = (r.random(shp) * 2 - 1).astype(np.float32)
         elif k in ("time_feat", "step_feat"):
             v = r.uniform(0.05, 1.0, size=b) if k == "time_feat" else r.uniform(0.02, 0.3, size=b)
             out[k] = time_features(v)
@@ -49,7 +51,7 @@ def verify_batched(single_path, batched_path, seed: int = 0, threads: int = 2):
     """Run N distinct samples through the b1 file one by one and through the bN file at once; compare per slot."""
     one, many = TFLiteModel(single_path, threads), TFLiteModel(batched_path, threads)
     inp = _rand_inputs(many.inputs, seed)
-    n = inp["x"].shape[0]
+    n = next(iter(inp.values())).shape[0]
     got = many(**inp)
     got = got if isinstance(got, np.ndarray) else next(iter(got.values()))
     diffs, refs = [], []
@@ -73,7 +75,7 @@ def verify_batched(single_path, batched_path, seed: int = 0, threads: int = 2):
 def bench_cpu(path, runs: int = 5, threads: int = 2, seed: int = 0):
     m = TFLiteModel(path, threads)
     inp = _rand_inputs(m.inputs, seed)
-    n = inp["x"].shape[0] if "x" in inp else next(iter(inp.values())).shape[0]
+    n = next(iter(inp.values())).shape[0]
     m(**inp)  # warm-up
     ts = []
     for _ in range(runs):

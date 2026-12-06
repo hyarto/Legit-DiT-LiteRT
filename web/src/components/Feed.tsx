@@ -10,6 +10,8 @@ import { TastePanel } from "./Taste";
 import { FeedEngine, type EngineStatus, type Key } from "../lib/engine";
 import { FeedStore, THEMES, bestUrl, geometry, masonry, quality, type FeedItem, type ThemeId } from "../lib/feed";
 import type { BackendChoice, Pipeline } from "../lib/pipeline";
+import { webgpuUsable } from "../lib/pipeline";
+import { chooseBatch, getBenchState, getFeedPerf, markFp16Bad, subscribeBench, subscribeFeedPerf } from "../lib/feedPerf";
 import { Crossfade, Viewer } from "./Viewer";
 
 interface Props {
@@ -41,6 +43,16 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
   const [engine, setEngine] = useState<FeedEngine | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [hud, setHud] = useState(false);
+  // Settings → Endless feed → Inference: feed-only GPU precision + batch size (+ memory budget they are checked against)
+  const perf = useSyncExternalStore(subscribeFeedPerf, getFeedPerf);
+  const bench = useSyncExternalStore(subscribeBench, getBenchState);
+  const [gpu, setGpu] = useState<{ ok: boolean; f16: boolean; adapter: string } | null>(null);
+  useEffect(() => { let off = false; webgpuUsable().then((g) => { if (!off) setGpu({ ok: g.ok, f16: !!g.f16, adapter: g.adapter ?? "" }); }); return () => { off = true; }; }, []);
+  const adapter = gpu?.adapter ?? "";
+  const effPrecision: "fp16" | "fp32" = perf.precision === "auto" ? (precision === "fp16" && !perf.fp16Bad.includes(adapter) ? "fp16" : "fp32") : perf.precision;
+  const backendHint = choice === "wasm" || !gpu?.ok ? "wasm" : "webgpu";
+  const bc = chooseBatch(perf, manifest, flavor, effPrecision, hqKind, adapter, backendHint);
+  const engineCfg = useRef({ batch: 1, precision: effPrecision });
   const [menuId, setMenuId] = useState<number | null>(null);
   const [tasteOpen, setTasteOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -60,10 +72,11 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
   // ------------------------------------------------------------ engine lifecycle
   const engineRef = useRef<FeedEngine | null>(null);
   useEffect(() => {
-    if (!active) return;
+    // the benchmark needs the GPU for itself (one model at a time, nothing else resident) → the feed lets go while it runs
+    if (!active || !gpu || bench.running) return;
     // the Studio's models are not needed while browsing – free the GPU memory
     pipe.dispose();
-    pipe.precision = precision;
+    pipe.precision = effPrecision;
     let eng = engineRef.current;
     let hq = hqKind;
     if ((eng && eng.flavor !== flavor) || storeRef.current.flavor !== flavor) {
@@ -75,9 +88,15 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
       savedScroll.current = 0; window.scrollTo({ top: 0 });
       if (!manifest.files[hqFile(flavor, "cfg8")] && hqKind === "cfg8") { hq = "cfg4"; setHqKind("cfg4"); }
     }
+    if (eng && (engineCfg.current.batch !== bc.batch || engineCfg.current.precision !== effPrecision)) {
+      // another batch size / precision: the compiled models change, the cards stay (unfinished ones simply restart)
+      eng.dispose(); eng = null; engineRef.current = null; setEngine(null);
+    }
     if (!eng) {
-      eng = new FeedEngine(pipe, manifest, feedVocab, storeRef.current, choice, hq, flavor);
+      engineCfg.current = { batch: bc.batch, precision: effPrecision };
+      eng = new FeedEngine(pipe, manifest, feedVocab, storeRef.current, choice, hq, flavor, { batch: bc.batch });
       eng.log = log;
+      eng.onFp16Fail = () => markFp16Bad(adapter);
       engineRef.current = eng;
       setEngine(eng);
     }
@@ -85,7 +104,7 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
     eng.init().catch((e) => log(`feed init failed: ${e instanceof Error ? e.message : e}`));
     return () => { eng?.pause(true); eng?.release(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, flavor]);
+  }, [active, flavor, gpu, bench.running, bc.batch, effPrecision]);
 
   useEffect(() => () => { engineRef.current?.dispose(); engineRef.current = null; }, []);
 
@@ -459,7 +478,7 @@ function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, head, onClose }: {
         {row("hq", `8-step DiT · ${flavorModel(flavor) === "maskrefine" ? "mask-refine " : ""}${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
       </div>
       <div className="mt-2 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
-        {s.backend ?? "…"} · {s.precision} · {n} cards laid out · {g.cols}×{Math.round(g.perScreen / g.cols)} per screen
+        {s.backend ?? "…"} · {s.precision}{s.batch > 1 ? ` · batch ${s.batch}` : ""} · {n} cards laid out · {g.cols}×{Math.round(g.perScreen / g.cols)} per screen
         <div className="mt-0.5 truncate">{s.busy ? `working: ${s.busy}` : "idle"}</div>
         {flavor === "mask" && <div className="mt-0.5">pose stream: {head + 1} poses introduced · live window #{Math.max(0, head - POSE_WINDOW + 1) + 1}–#{head + 1}</div>}
       </div>

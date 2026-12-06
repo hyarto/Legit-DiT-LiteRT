@@ -123,7 +123,8 @@ export async function webgpuUsable(): Promise<{ ok: boolean; reason?: string; f1
   }
 }
 
-export interface Loaded { kind?: DecoderKind; model: CompiledModel; backend: Backend; precision: string; full: boolean; inputs: string[]; outputs: string[] }
+/** `batch` = leading dimension of the compiled graph (1 for the normal files, N for the `-b<N>` ones) */
+export interface Loaded { kind?: DecoderKind; model: CompiledModel; backend: Backend; precision: string; full: boolean; inputs: string[]; outputs: string[]; batch: number }
 
 export const defaultLowMemory = () => ((navigator as any).deviceMemory ?? 4) < 8;
 
@@ -147,7 +148,7 @@ export class Pipeline {
     return { io: mask ? ditIo(this.manifest, "maskrefine") : this.manifest.dit, vocab: mask ? this.maskVocab! : this.vocab };
   }
 
-  async compile(bytes: Uint8Array, choice: BackendChoice, label: string): Promise<Loaded> {
+  async compile(bytes: Uint8Array, choice: BackendChoice, label: string, batch = 1): Promise<Loaded> {
     await ensureRuntime();
     const order: Backend[] = choice === "wasm" ? ["wasm"] : choice === "webgpu" ? ["webgpu"] : (await webgpuUsable()).ok ? ["webgpu", "wasm"] : ["wasm"];
     let lastErr: unknown;
@@ -161,7 +162,7 @@ export class Pipeline {
         const full = b === "webgpu" ? model.isFullyAccelerated : false;
         this.log(`${label}: compiled on ${b}${b === "webgpu" ? (full ? " (fully accelerated)" : " (partially accelerated)") : ""} in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
         return {
-          model, backend: b, full, precision: this.precision,
+          model, backend: b, full, precision: this.precision, batch,
           inputs: model.getInputDetails().map((d) => d.name),
           outputs: model.getOutputDetails().map((d) => d.name),
         };

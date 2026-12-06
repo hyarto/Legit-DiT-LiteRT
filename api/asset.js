@@ -31,6 +31,15 @@ const ALLOWED = new Set([
   "legit-vae-encoder.tflite",
   "legit-taef2-decoder.tflite",
   "legit-taef2-encoder.tflite",
+  // static-batch builds of the feed models (same weights, N cards per GPU call) + their reports
+  "legit-dit-original-cfg4-b2.tflite",
+  "legit-dit-original-cfg4-b4.tflite",
+  "legit-dit-maskrefine-cfg4-b2.tflite",
+  "legit-dit-maskrefine-cfg4-b4.tflite",
+  "legit-taef2-decoder-b2.tflite",
+  "legit-taef2-decoder-b4.tflite",
+  "verify_report_batch_dit.json",
+  "verify_report_batch_taef2.json",
 ]);
 
 const CORS = {

@@ -12,7 +12,7 @@
  */
 import { ditIo, loadWeights, type DitIo, type Manifest } from "./assets";
 import { onehot, type Vocab } from "./attributes";
-import { DECODER_FILES, FEED_STEPS, HQ_STEPS, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind } from "./config";
+import { DECODER_FILES, FEED_STEPS, HQ_STEPS, batchName, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind } from "./config";
 import type { FeedItem, FeedStore } from "./feed";
 import { imageDataToBlob, toUnit, unitToImageData } from "./image";
 import { Pipeline, assertAlive, ensureRuntime, flowSchedule, gaussianNoise, timeFeatures, webgpuUsable, type Backend, type BackendChoice, type Loaded } from "./pipeline";
@@ -30,12 +30,16 @@ export interface EngineStatus {
   rate: number;
   paused: boolean;
   busy: string;
+  /** cards advanced per DiT call (1 = no batching) */
+  batch: number;
 }
 
 interface Sampler { x: Float32Array; i: number; times: Float32Array; gOne: Float32Array; lOne: Float32Array; seed: number; mask?: Float32Array }
 interface FeedJob extends Sampler { item: FeedItem; fails: number }
 interface RefineJob extends Sampler { id: number; cancelled: boolean; stage: "sampling" | "decoding" }
-interface Atom { name: string; kind: "feed" | "refine" | "compile" | "core"; run: () => Promise<void>; job?: FeedJob | RefineJob; key?: Key }
+type LKey = Key | "decb";
+/** `job` = the refine job of a refine atom; `feedJobs` = the feed cards an atom works on (a batched atom advances several at once) */
+interface Atom { name: string; kind: "feed" | "refine" | "compile" | "core"; run: () => Promise<void>; job?: RefineJob; feedJobs?: FeedJob[]; key?: Key }
 
 const NUMERIC_FAIL = /NaN\/Inf|output is constant/;
 const frame = () => new Promise<void>((r) => { const t = setTimeout(r, 40); requestAnimationFrame(() => { clearTimeout(t); r(); }); });
@@ -43,7 +47,7 @@ const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class FeedEngine {
-  private loaded: Partial<Record<Key, Loaded>> = {};
+  private loaded: Partial<Record<LKey, Loaded>> = {};
   private bytes: Partial<Record<Key, Uint8Array>> = {};
   private dl: Partial<Record<Key, Promise<Uint8Array>>> = {};
   private jobs = new Map<number, FeedJob>();
@@ -63,9 +67,13 @@ export class FeedEngine {
   /** I/O spec of the feed students (the mask-refine ones have bigger one-hot tables than the original ones) */
   private io: DitIo;
   private backend: Backend = "wasm";
+  /** static batch size of the compiled feed DiT (cards per GPU call) */
+  private B = 1;
   private st: EngineStatus;
   status: EngineStatus;
   log: (m: string) => void = () => {};
+  /** called when fp16 produced NaN / constant output on the GPU and the feed fell back to fp32 */
+  onFp16Fail: () => void = () => {};
 
   constructor(
     private pipe: Pipeline,
@@ -76,13 +84,17 @@ export class FeedEngine {
     hqKind: HqKind,
     /** `plain` = original students, no mask;  `mask` = Feather Mix V2 students guided by each card's pose silhouette */
     readonly flavor: FeedFlavor = "plain",
+    /** `batch` > 1 runs the `-b<N>` student: N cards advance per GPU call (falls back to 1 when the release has no such file) */
+    opts: { batch?: number } = {},
   ) {
     this.io = ditIo(manifest, feedVariantKey(flavor));
+    const wantB = Math.max(1, Math.floor(opts.batch ?? 1));
+    this.B = wantB > 1 && manifest.files[batchName(feedFile(flavor), wantB)] ? wantB : 1;
     const [, MH, MW] = this.io.pose_mask_nhwc;
     this.zeroMask = new Float32Array(MH * MW);
     const m = (): ModelInfo => ({ state: "idle", loaded: 0, total: 0 });
     if (hqKind === "cfg8" && !manifest.files[hqFile(flavor, "cfg8")]) hqKind = "cfg4";
-    this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "" };
+    this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "", batch: this.B };
     this.status = this.st;
     document.addEventListener("visibilitychange", this.onVis);
     store.onReplace = (id) => { this.jobs.delete(id); };
@@ -196,13 +208,13 @@ export class FeedEngine {
 
   // ------------------------------------------------------------------ models
   private fileOf(k: Key): string {
-    return k === "fast" ? feedFile(this.flavor) : k === "dec" ? DECODER_FILES.taef2 : hqFile(this.flavor, this.st.hqKind);
+    return k === "fast" ? batchName(feedFile(this.flavor), this.B) : k === "dec" ? DECODER_FILES.taef2 : hqFile(this.flavor, this.st.hqKind);
   }
 
   /** hq with cfg4 is the very same compiled model as `fast` (cfg4 supports 4 and 8 steps). */
   private hqLoaded(): Loaded | undefined { return this.st.hqKind === "cfg4" ? this.loaded.fast : this.loaded.hq; }
 
-  private freeModel(k: Key) {
+  private freeModel(k: LKey) {
     const l = this.loaded[k];
     if (!l) return;
     if (k === "hq" && this.st.hqKind === "cfg4") return;
@@ -238,7 +250,7 @@ export class FeedEngine {
     const bytes = this.bytes[k] ?? (await this.download(k));
     this.setModel(k, { state: "compiling" }, true);
     this.pipe.precision = this.st.precision;
-    const l = await this.pipe.compile(bytes, this.backend, file);
+    const l = await this.pipe.compile(bytes, this.backend, file, k === "fast" ? this.B : 1);
     this.loaded[k] = l;
     delete this.bytes[k]; delete this.dl[k]; // weights stay in Cache Storage; do not keep 243 MB on the JS heap
     this.setModel(k, { state: "ready", full: l.full, backend: l.backend, note: undefined }, true);
@@ -248,6 +260,18 @@ export class FeedEngine {
   private async compileCore() {
     await this.compileModel("dec");
     await this.compileModel("fast");
+    if (this.B > 1) await this.compileDecBatch();
+  }
+
+  /** The batched TAEF2 decoder (a few MB) – optional: without it, decoding is simply one card at a time. */
+  private async compileDecBatch() {
+    const file = batchName(DECODER_FILES.taef2, this.B), meta = this.manifest.files[file];
+    if (this.loaded.decb || !meta) return;
+    try {
+      const bytes = await loadWeights(file, meta, () => {});
+      this.pipe.precision = this.st.precision;
+      this.loaded.decb = await this.pipe.compile(bytes, this.backend, file, this.B);
+    } catch (e) { this.say(`${file}: ${errMsg(e)} → decoding one card at a time`); }
   }
 
   private async _init() {
@@ -267,7 +291,7 @@ export class FeedEngine {
     } catch (e) {
       if (this.backend !== "webgpu") throw e;
       this.say(`WebGPU failed for the feed models (${errMsg(e)}) → falling back to Wasm`);
-      for (const k of ["dec", "fast"] as Key[]) { this.freeModel(k); delete this.loaded[k]; delete this.dl[k]; delete this.bytes[k]; }
+      for (const k of ["dec", "fast", "decb"] as LKey[]) { this.freeModel(k); delete this.loaded[k]; delete (this.dl as any)[k]; delete (this.bytes as any)[k]; }
       this.backend = "wasm"; this.st.backend = "wasm"; this.emit(true);
       await this.compileCore();
     }
@@ -311,15 +335,41 @@ export class FeedEngine {
     if (this.st.hqKind === "cfg8" && !this.loaded.hq && this.bytes.hq && this.inViewPending === 0)
       return { name: "compiling 8-step model", kind: "compile", key: "hq", run: async () => { await this.compileModel("hq"); } };
 
-    // 3. feed images, nearest first
+    // 3. feed images, nearest first.  A batched model advances up to B cards per call (each at its own step), or decodes B at once.
+    const feed = this.feedJobs(this.B, true);
+    if (feed.phase === "decode") return this.feedDecodeAtom(feed.jobs);
+    if (feed.jobs.length) return this.feedStepAtom(feed.jobs);
+    return null;
+  }
+
+  private jobFor(it: FeedItem): FeedJob {
+    let job = this.jobs.get(it.id);
+    if (!job) { job = { ...this.sampler(it, FEED_STEPS), item: it, fails: 0 }; this.jobs.set(it.id, job); }
+    return job;
+  }
+
+  /**
+   * The unfinished cards nearest to the viewport.  `phase` is what the *nearest* one needs: sampling cards are collected up to `n`;
+   * for decoding, `n` cards are decoded together when the batched decoder exists and enough cards are waiting (otherwise one).
+   */
+  private feedJobs(n: number, allowDecode: boolean): { phase: "sample" | "decode"; jobs: FeedJob[] } {
+    const sample: FeedJob[] = [], decode: FeedJob[] = [];
+    let first: "sample" | "decode" | null = null;
     for (const id of this.wanted) {
       const it = this.store.items[id];
       if (!it || it.state === "ready" || it.state === "error") continue;
-      let job = this.jobs.get(id);
-      if (!job) { job = { ...this.sampler(it, FEED_STEPS), item: it, fails: 0 }; this.jobs.set(id, job); }
-      return this.feedAtom(job);
+      const job = this.jobFor(it);
+      const dec = job.i >= FEED_STEPS;
+      first ??= dec ? "decode" : "sample";
+      if (dec) { if (allowDecode && first === "decode") decode.push(job); }
+      else if (first === "sample" && sample.length < n) sample.push(job);
+      if ((first === "sample" && sample.length >= n) || (first === "decode" && decode.length >= n)) break;
     }
-    return null;
+    if (first === "decode") {
+      const b = this.loaded.decb ? this.loaded.decb.batch : 1;
+      return { phase: "decode", jobs: decode.length >= b && b > 1 ? decode.slice(0, b) : decode.slice(0, 1) };
+    }
+    return { phase: "sample", jobs: sample };
   }
 
   private sampler(it: FeedItem, steps: number): Sampler {
@@ -334,26 +384,43 @@ export class FeedEngine {
     };
   }
 
-  private async ditStep(l: Loaded, s: Sampler, what: string) {
-    const io = this.io;
+  /**
+   * One DiT call for `ss.length` samples (≤ the model's static batch; the rest of the batch is padded with a copy of the first
+   * sample whose output is dropped).  Every slot carries its own t / dt / attributes / mask, so cards at different steps share a call.
+   */
+  private async ditBatch(l: Loaded, ss: Sampler[], what: string) {
+    const io = this.io, B = l.batch, n = ss.length;
     const [, H, W, C] = io.latent_nhwc;
     const [, MH, MW] = io.pose_mask_nhwc;
-    const t = s.times[s.i], dt = Math.fround(s.times[s.i] - s.times[s.i + 1]);
-    const v = await this.pipe.run(l, {
-      x: [s.x, [1, H, W, C]],
-      time_feat: [timeFeatures(t), [1, 256]],
-      step_feat: [timeFeatures(dt), [1, 256]],
-      global_onehot: [s.gOne, io.global_onehot],
-      local_onehot: [s.lOne, io.local_onehot],
-      pose_mask: [s.mask ?? this.zeroMask, [1, MH, MW, 1]],
-      pose_present: [new Float32Array([s.mask ? 1 : 0]), [1]],
-    });
-    if (l.backend === "webgpu") assertAlive(v, `${what} step ${s.i + 1}`, l.precision);
-    for (let k = 0; k < s.x.length; k++) {
-      if (!Number.isFinite(v[k])) throw new Error(`${what} step ${s.i + 1}: DiT produced NaN/Inf (${l.backend}, ${l.precision})`);
-      s.x[k] -= dt * v[k];
+    const per = H * W * C, gl = io.global_onehot[1] * io.global_onehot[2], ll = io.local_onehot[1] * io.local_onehot[2];
+    const x = new Float32Array(B * per), tf = new Float32Array(B * 256), sf = new Float32Array(B * 256);
+    const g = new Float32Array(B * gl), lo = new Float32Array(B * ll), pm = new Float32Array(B * MH * MW), pp = new Float32Array(B);
+    const dts: number[] = [];
+    for (let b = 0; b < B; b++) {
+      const s = ss[b] ?? ss[0];
+      const t = s.times[s.i], dt = Math.fround(s.times[s.i] - s.times[s.i + 1]);
+      dts.push(dt);
+      x.set(s.x, b * per); tf.set(timeFeatures(t), b * 256); sf.set(timeFeatures(dt), b * 256);
+      g.set(s.gOne, b * gl); lo.set(s.lOne, b * ll); pm.set(s.mask ?? this.zeroMask, b * MH * MW); pp[b] = s.mask ? 1 : 0;
     }
-    s.i++;
+    const v = await this.pipe.run(l, {
+      x: [x, [B, H, W, C]],
+      time_feat: [tf, [B, 256]],
+      step_feat: [sf, [B, 256]],
+      global_onehot: [g, [B, ...io.global_onehot.slice(1)]],
+      local_onehot: [lo, [B, ...io.local_onehot.slice(1)]],
+      pose_mask: [pm, [B, MH, MW, 1]],
+      pose_present: [pp, [B]],
+    });
+    if (l.backend === "webgpu") assertAlive(v, `${what} step ${ss[0].i + 1}`, l.precision);
+    for (let k = 0; k < n * per; k++) {
+      if (!Number.isFinite(v[k])) throw new Error(`${what} step ${ss[Math.floor(k / per)].i + 1}: DiT produced NaN/Inf (${l.backend}, ${l.precision}${B > 1 ? `, batch ${B}` : ""})`);
+    }
+    for (let b = 0; b < n; b++) {
+      const s = ss[b], dt = dts[b], o = b * per;
+      for (let k = 0; k < per; k++) s.x[k] -= dt * v[o + k];
+      s.i++;
+    }
   }
 
   private async decode(x: Float32Array): Promise<{ img: Float32Array; w: number; h: number }> {
@@ -366,31 +433,54 @@ export class FeedEngine {
     return { img, w: W * s, h: H * s };
   }
 
+  /** Decode several latents: one call of the batched decoder when `xs.length` matches it, otherwise one call each. */
+  private async decodeMany(xs: Float32Array[]): Promise<{ img: Float32Array; w: number; h: number }[]> {
+    const decb = this.loaded.decb;
+    if (!decb || xs.length !== decb.batch || xs.length < 2) { const out = []; for (const x of xs) out.push(await this.decode(x)); return out; }
+    const [, H, W, C] = this.io.latent_nhwc, per = H * W * C;
+    const cat = new Float32Array(xs.length * per);
+    xs.forEach((x, i) => cat.set(x, i * per));
+    const img = await this.pipe.run(decb, { latent: [cat, [xs.length, H, W, C]] });
+    if (decb.backend === "webgpu") assertAlive(img, "TAEF2 decoder (batched)", decb.precision);
+    for (let i = 0; i < img.length; i++) if (!Number.isFinite(img[i])) throw new Error(`TAEF2 decoder: NaN/Inf (${decb.backend}, ${decb.precision}, batch ${xs.length})`);
+    const n = img.length / xs.length, s = Math.round(Math.sqrt(n / 3 / (H * W)));
+    return xs.map((_, i) => ({ img: img.subarray(i * n, (i + 1) * n), w: W * s, h: H * s }));
+  }
+
   // ------------------------------------------------------------------ feed atoms
-  private feedAtom(job: FeedJob): Atom {
-    const id = job.item.id;
+  private feedBegin(job: FeedJob, store: FeedStore) { if (job.i === 0) store.update(job.item.id, { state: "sampling", step: 0 }); }
+  private feedAfterStep(job: FeedJob, store: FeedStore) {
+    store.update(job.item.id, { step: job.i, ...(job.i >= FEED_STEPS ? { state: "decoding" as const } : {}) });
+  }
+
+  private feedStepAtom(jobs: FeedJob[]): Atom {
     const store = this.store; // an atom that outlives a shuffle must not write into the new batch (ids are reused)
-    if (job.i < FEED_STEPS) {
-      return {
-        name: `feed #${id} step ${job.i + 1}/${FEED_STEPS}`, kind: "feed", job,
-        run: async () => {
-          if (job.i === 0) store.update(id, { state: "sampling", step: 0 });
-          await this.ditStep(this.loaded.fast!, job, "feed");
-          if (this.store !== store) return;
-          store.update(id, { step: job.i, ...(job.i >= FEED_STEPS ? { state: "decoding" as const } : {}) });
-        },
-      };
-    }
+    const ids = jobs.map((j) => `#${j.item.id}`).join(" ");
     return {
-      name: `feed #${id} decode`, kind: "feed", job,
+      name: `feed ${ids} step ${jobs.map((j) => j.i + 1).join("/")}/${FEED_STEPS}${this.B > 1 ? ` (batch ${this.B})` : ""}`, kind: "feed", feedJobs: jobs,
       run: async () => {
-        const { img, w, h } = await this.decode(job.x);
-        const blob = await imageDataToBlob(unitToImageData(toUnit(img), w, h), "image/jpeg", 0.9);
+        for (const j of jobs) this.feedBegin(j, store);
+        await this.ditBatch(this.loaded.fast!, jobs, "feed");
+        if (this.store !== store) return;
+        for (const j of jobs) this.feedAfterStep(j, store);
+      },
+    };
+  }
+
+  private feedDecodeAtom(jobs: FeedJob[]): Atom {
+    const store = this.store;
+    return {
+      name: `feed ${jobs.map((j) => `#${j.item.id}`).join(" ")} decode`, kind: "feed", feedJobs: jobs,
+      run: async () => {
+        const outs = await this.decodeMany(jobs.map((j) => j.x));
+        const blobs = await Promise.all(outs.map(({ img, w, h }) => imageDataToBlob(unitToImageData(toUnit(img), w, h), "image/jpeg", 0.9)));
         if (this.store !== store) return; // the batch was replaced while this was running
-        this.jobs.delete(id);
-        store.update(id, { state: "ready", fast: URL.createObjectURL(blob), readyAt: performance.now() });
-        this.st.done++;
-        this.doneTimes.push(performance.now()); if (this.doneTimes.length > 10) this.doneTimes.shift();
+        jobs.forEach((job, i) => {
+          this.jobs.delete(job.item.id);
+          store.update(job.item.id, { state: "ready", fast: URL.createObjectURL(blobs[i]), readyAt: performance.now() });
+          this.st.done++;
+          this.doneTimes.push(performance.now()); if (this.doneTimes.length > 10) this.doneTimes.shift();
+        });
         if (this.doneTimes.length >= 2) this.st.rate = ((this.doneTimes.length - 1) * 1000) / (this.doneTimes[this.doneTimes.length - 1] - this.doneTimes[0]);
         this.emit();
       },
@@ -410,10 +500,14 @@ export class FeedEngine {
         void this.download("hq").catch(() => {});
         return null; // still downloading – let the feed use the GPU meanwhile
       }
+      // the 8-step model is the feed model itself (cfg4 × 8): spare slots of a batched call go to the nearest feed cards
+      const fill = hq.batch > 1 ? this.feedJobs(hq.batch - 1, false).jobs : [];
       return {
-        name: `refine #${id} step ${job.i + 1}/${HQ_STEPS}`, kind: "refine", job,
+        name: `refine #${id} step ${job.i + 1}/${HQ_STEPS}${fill.length ? ` + ${fill.length} feed` : ""}`, kind: "refine", job, feedJobs: fill,
         run: async () => {
-          await this.ditStep(hq, job, "8-step");
+          for (const j of fill) this.feedBegin(j, store);
+          await this.ditBatch(hq, [job, ...fill], "8-step");
+          if (this.store === store) for (const j of fill) this.feedAfterStep(j, store);
           if (job.cancelled || this.store !== store) return;
           store.update(id, { rstage: "sampling", rstep: job.i, rmsg: undefined });
           if (job.i >= HQ_STEPS) job.stage = "decoding";
@@ -444,8 +538,9 @@ export class FeedEngine {
     // fp16 produced garbage on the GPU → everything again in fp32 (restart in-flight samplers: their latents may be poisoned)
     if (NUMERIC_FAIL.test(msg) && this.st.precision === "fp16" && this.backend === "webgpu") {
       this.say("fp16 produced NaN/constant output → switching the whole feed to fp32");
+      this.onFp16Fail();
       this.st.precision = "fp32"; this.pipe.precision = "fp32";
-      for (const k of Object.keys(this.loaded) as Key[]) { this.freeModel(k); }
+      for (const k of Object.keys(this.loaded) as LKey[]) { this.freeModel(k); }
       this.loaded = {}; this.dl = {}; this.bytes = {};
       for (const k of Object.keys(this.st.models) as Key[]) this.setModel(k, { state: "idle", loaded: 0 });
       const reset = (s: Sampler, steps: number, it: FeedItem) => { Object.assign(s, this.sampler(it, steps)); };
@@ -456,13 +551,12 @@ export class FeedEngine {
       return;
     }
 
-    const j = atom.job;
-    if (atom.kind === "feed" && j) {
-      const fj = j as FeedJob;
+    for (const fj of atom.feedJobs ?? []) {
       if (++fj.fails >= 2) { this.jobs.delete(fj.item.id); this.store.update(fj.item.id, { state: "error", err: msg }); }
       else Object.assign(fj, this.sampler(fj.item, FEED_STEPS)), this.store.update(fj.item.id, { state: "queued", step: 0 });
-      return;
     }
+    if (atom.kind === "feed") return;
+    const j = atom.job;
     if (atom.kind === "refine" && j) {
       const rj = j as RefineJob;
       this.store.update(rj.id, { rstage: "error", rmsg: msg });
