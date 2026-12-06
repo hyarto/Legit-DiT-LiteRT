@@ -112,6 +112,9 @@ export const hqFile = (f: FeedFlavor, k: HqKind) => (flavorModel(f) === "maskref
 /** `dit_variants` key of the feed's 4-step model (its one-hot sizes / vocabulary) */
 export const feedVariantKey = (f: FeedFlavor) => (flavorModel(f) === "maskrefine" ? "maskrefine-cfg4" : "original-cfg4");
 
+/** `-b<N>` file of a model that is also shipped with a static batch size N (same weights, N independent samples per call; N=1 = the file itself). */
+export const batchName = (file: string, b: number) => (b > 1 ? file.replace(/\.tflite$/, `-b${b}.tflite`) : file);
+
 /** How many whole screens below the current one are pre-generated (WebGPU; Wasm is ~100x slower, so 1 there). */
 export const PREFETCH_SCREENS = 5;
 export const PREFETCH_SCREENS_WASM = 1;

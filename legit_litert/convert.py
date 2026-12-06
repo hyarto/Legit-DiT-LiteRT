@@ -9,19 +9,23 @@ import torch
 from .dit import ChannelLastDiT, LegitDiTStep, read_checkpoint
 
 
-def dit_sample_inputs(model: LegitDiTStep):
-    """Example inputs (NHWC latent / mask) used for tracing; their names become the tflite signature."""
+def dit_sample_inputs(model: LegitDiTStep, batch: int | None = None):
+    """Example inputs (NHWC latent / mask) used for tracing; their names become the tflite signature.
+
+    ``batch`` (default: the model's own static batch) is the leading dimension of every input: a batched graph runs
+    ``batch`` independent samples per call, each with its own t / dt / attributes / pose mask."""
     sp = model.spec
+    b = batch or model.batch
     h, w = sp.latent_hw
     mh, mw = sp.mask_hw
     return dict(
-        x=torch.randn(1, h, w, sp.in_channels),
-        time_feat=torch.randn(1, sp.time_dim),
-        step_feat=torch.randn(1, sp.time_dim),
-        global_onehot=torch.zeros(1, len(sp.global_sizes), sp.global_pad),
-        local_onehot=torch.zeros(1, len(sp.local_sizes), sp.local_pad),
-        pose_mask=torch.zeros(1, mh, mw, 1),
-        pose_present=torch.zeros(1),
+        x=torch.randn(b, h, w, sp.in_channels),
+        time_feat=torch.randn(b, sp.time_dim),
+        step_feat=torch.randn(b, sp.time_dim),
+        global_onehot=torch.zeros(b, len(sp.global_sizes), sp.global_pad),
+        local_onehot=torch.zeros(b, len(sp.local_sizes), sp.local_pad),
+        pose_mask=torch.zeros(b, mh, mw, 1),
+        pose_present=torch.zeros(b),
     )
 
 
@@ -40,9 +44,9 @@ def _export(module, kwargs, out_path, lightweight=False, name="serving_default")
     return out_path
 
 
-def convert_dit(checkpoint, out_path, gelu_approx=False, lightweight=False):
+def convert_dit(checkpoint, out_path, gelu_approx=False, lightweight=False, batch=1):
     sd, run, _ = read_checkpoint(checkpoint)
-    model = LegitDiTStep.from_state(sd, run, gelu_approx)
+    model = LegitDiTStep.from_state(sd, run, gelu_approx, batch)
     del sd
     wrapped = ChannelLastDiT(model)
     return _export(wrapped, dit_sample_inputs(model), out_path, lightweight)
@@ -69,21 +73,23 @@ def convert_vae(vae_dir, out_dir, latent_hw=(36, 24), parts=("decoder", "encoder
 
 # ---------------------------------------------------------------- TAEF2 (tiny VAE)
 def convert_taef2(taef2_path, out_dir, latent_hw=(36, 24), parts=("decoder", "encoder"), lightweight=False,
-                  variant="distill"):
+                  variant="distill", batch=1):
     """TAEF2 -> ``legit-taef2-{decoder,encoder}.tflite`` (same latent API as the FLUX.2 VAE).
 
-    ``variant``: ``distill`` (decoder fine-tuned on Legit-DiT data, default) or ``base`` (madebyollin/taef2)."""
+    ``variant``: ``distill`` (decoder fine-tuned on Legit-DiT data, default) or ``base`` (madebyollin/taef2).
+    ``batch`` > 1 writes ``legit-taef2-decoder-b<N>.tflite`` (N latents -> N images per call; all ops are per-sample)."""
     from .taef2 import TAEF2DecoderStep, TAEF2EncoderStep, load_taef2
 
     m = load_taef2(taef2_path, variant=variant)
     h, w = latent_hw
     out_dir, outs = Path(out_dir), {}
+    sfx = f"-b{batch}" if batch > 1 else ""
     if "decoder" in parts:
-        outs["decoder"] = _export(TAEF2DecoderStep(m), dict(latent=torch.randn(1, h, w, 32)),
-                                  out_dir / "legit-taef2-decoder.tflite", lightweight)
+        outs["decoder"] = _export(TAEF2DecoderStep(m), dict(latent=torch.randn(batch, h, w, 32)),
+                                  out_dir / f"legit-taef2-decoder{sfx}.tflite", lightweight)
     if "encoder" in parts:
-        outs["encoder"] = _export(TAEF2EncoderStep(m), dict(image=torch.rand(1, h * 8, w * 8, 3) * 2 - 1),
-                                  out_dir / "legit-taef2-encoder.tflite", lightweight)
+        outs["encoder"] = _export(TAEF2EncoderStep(m), dict(image=torch.rand(batch, h * 8, w * 8, 3) * 2 - 1),
+                                  out_dir / f"legit-taef2-encoder{sfx}.tflite", lightweight)
     return outs
 
 

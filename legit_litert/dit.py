@@ -119,8 +119,9 @@ def _rope(x, cos, sin):
 
 
 class DiTBlockG(nn.Module):
-    def __init__(self, width, heads, cond_dim, mlp_hidden):
+    def __init__(self, width, heads, cond_dim, mlp_hidden, batch=1):
         super().__init__()
+        self.batch = batch
         self.heads, self.head_dim = heads, width // heads
         self.q_proj = nn.Linear(width, width)
         self.k_proj = nn.Linear(width, width)
@@ -136,15 +137,15 @@ class DiTBlockG(nn.Module):
     def forward(self, x, cond, rope):
         cos_q, sin_q, cos_k, sin_k = rope
         a_shift, a_scale, a_gate, m_shift, m_scale, m_gate = self.condition(cond)[:, None, :].chunk(6, dim=-1)
-        n, h, d = x.shape[1], self.heads, self.head_dim
+        b, n, h, d = self.batch, x.shape[1], self.heads, self.head_dim
         y = token_norm(x, 1e-6) * a_scale + a_shift
-        q = self.q_proj(y).reshape(1, n, h, d).transpose(1, 2)
-        k = self.k_proj(y).reshape(1, n, h, d).transpose(1, 2)
-        v = self.v_proj(y).reshape(1, n, h, d).transpose(1, 2)
+        q = self.q_proj(y).reshape(b, n, h, d).transpose(1, 2)
+        k = self.k_proj(y).reshape(b, n, h, d).transpose(1, 2)
+        v = self.v_proj(y).reshape(b, n, h, d).transpose(1, 2)
         q = _rope(rms_norm(q, self.q_norm_w, 1e-6), cos_q, sin_q)   # includes 1/sqrt(d)
         k = _rope(rms_norm(k, self.k_norm_w, 1e-6), cos_k, sin_k)
         attn = torch.softmax(torch.matmul(q, k.transpose(-1, -2)), dim=-1)
-        o = torch.matmul(attn, v).transpose(1, 2).reshape(1, n, h * d)
+        o = torch.matmul(attn, v).transpose(1, 2).reshape(b, n, h * d)
         x = x + a_gate * self.project(o)
         y = token_norm(x, 1e-6) * m_scale + m_shift
         return x + m_gate * self.mlp_out(F.silu(self.gate_proj(y)) * self.value_proj(y))
@@ -188,9 +189,10 @@ class PosePyramidG(nn.Module):
 class LegitDiTStep(nn.Module):
     """One velocity evaluation of a distilled student.  All tensors are NCHW here."""
 
-    def __init__(self, spec: DiTSpec, gelu_approx: bool = False):
+    def __init__(self, spec: DiTSpec, gelu_approx: bool = False, batch: int = 1):
         super().__init__()
         self.spec = spec
+        self.batch = batch      # static batch size of the traced graph (every sample has its own t / dt / attributes / mask)
         high, middle, low = spec.widths
         dh, dm, dl = spec.depths
         D = spec.cond_dim
@@ -205,7 +207,7 @@ class LegitDiTStep(nn.Module):
         self.down_high = nn.Conv2d(high, middle, 2, stride=2)
         self.enc_middle = nn.ModuleList(ConvNeXtG(middle, D, gelu_approx) for _ in range(dm))
         self.down_middle = nn.Conv2d(middle, low, 2, stride=2)
-        self.bottleneck = nn.ModuleList(DiTBlockG(low, spec.heads, D, spec.mlp_hidden)
+        self.bottleneck = nn.ModuleList(DiTBlockG(low, spec.heads, D, spec.mlp_hidden, batch)
                                         for _ in range(spec.depths[2]))
         self.up_middle = UpsampleG(low, middle)
         self.dec_middle = nn.ModuleList(ConvNeXtG(middle, D, gelu_approx) for _ in range(dm))
@@ -230,15 +232,16 @@ class LegitDiTStep(nn.Module):
 
     # ------------------------------------------------------------------ forward
     def forward(self, x, time_feat, step_feat, global_onehot, local_onehot, pose_mask, pose_present):
-        """x (1,C,H,W); time_feat/step_feat (1,256); global_onehot (1,Fg,Sg);
-        local_onehot (1,Fl,Sl); pose_mask (1,1,4H,4W); pose_present (1,)."""
-        active = pose_present.reshape(1, 1, 1, 1)
+        """x (B,C,H,W); time_feat/step_feat (B,256); global_onehot (B,Fg,Sg);
+        local_onehot (B,Fl,Sl); pose_mask (B,1,4H,4W); pose_present (B,)  – B = ``self.batch``."""
+        bs = self.batch
+        active = pose_present.reshape(bs, 1, 1, 1)
         pose_enc, pose_dec = self.pose(pose_mask, active)
 
         cond = self.time(time_feat) + self.step(step_feat) \
-            + self.global_proj(global_onehot.reshape(1, -1))
+            + self.global_proj(global_onehot.reshape(bs, -1))
         cond = F.silu(cond)
-        attrs = torch.matmul(local_onehot.transpose(0, 1), self.attr_table).transpose(0, 1)  # (1,Fl,low)
+        attrs = torch.matmul(local_onehot.transpose(0, 1), self.attr_table).transpose(0, 1)  # (B,Fl,low)
 
         high = self.input(x) + pose_enc[0]
         for blk in self.enc_high:
@@ -248,12 +251,12 @@ class LegitDiTStep(nn.Module):
             middle = blk(middle, cond)
         low = self.down_middle(middle) + pose_enc[2]
         _, c, h, w = low.shape
-        tokens = torch.cat((attrs, low.reshape(1, c, h * w).transpose(1, 2)), dim=1)
+        tokens = torch.cat((attrs, low.reshape(bs, c, h * w).transpose(1, 2)), dim=1)
         rope = (self.cos_q, self.sin_q, self.cos_k, self.sin_k)
         for blk in self.bottleneck:
             tokens = blk(tokens, cond, rope)
         n_attr = attrs.shape[1]
-        low = tokens[:, n_attr:].transpose(1, 2).reshape(1, c, h, w)
+        low = tokens[:, n_attr:].transpose(1, 2).reshape(bs, c, h, w)
         y = self.up_middle(low, middle) + pose_dec[0]
         for blk in self.dec_middle:
             y = blk(y, cond)
@@ -264,17 +267,17 @@ class LegitDiTStep(nn.Module):
 
     # ------------------------------------------------------------- construction
     @classmethod
-    def from_state(cls, sd: dict, run: dict, gelu_approx: bool = False) -> "LegitDiTStep":
+    def from_state(cls, sd: dict, run: dict, gelu_approx: bool = False, batch: int = 1) -> "LegitDiTStep":
         spec = DiTSpec.from_state(sd, run)
-        model = cls(spec, gelu_approx)
+        model = cls(spec, gelu_approx, batch)
         converted = convert_state_dict(sd, spec)
         model.load_state_dict(converted, strict=True)
         return model.eval().requires_grad_(False)
 
     @classmethod
-    def from_checkpoint(cls, path, gelu_approx: bool = False) -> "LegitDiTStep":
+    def from_checkpoint(cls, path, gelu_approx: bool = False, batch: int = 1) -> "LegitDiTStep":
         sd, run, _ = read_checkpoint(path)
-        return cls.from_state(sd, run, gelu_approx)
+        return cls.from_state(sd, run, gelu_approx, batch)
 
     # ------------------------------------------------------------- host helpers
     def onehots(self, global_ids, local_ids):

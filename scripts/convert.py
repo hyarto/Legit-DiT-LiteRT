@@ -57,6 +57,26 @@ def sha256(path, block=1 << 20):
     return h.hexdigest()
 
 
+def dit_io(spec):
+    return {
+        "latent_nhwc": [1, *spec.latent_hw, spec.in_channels],
+        "pose_mask_nhwc": [1, *spec.mask_hw, 1],
+        "time_feat": [1, spec.time_dim], "step_feat": [1, spec.time_dim],
+        "global_onehot": [1, len(spec.global_sizes), spec.global_pad],
+        "local_onehot": [1, len(spec.local_sizes), spec.local_pad],
+        "global_sizes": spec.global_sizes, "local_sizes": spec.local_sizes,
+        "inputs": ["x", "time_feat", "step_feat", "global_onehot", "local_onehot",
+                   "pose_mask", "pose_present"],
+        "output": "velocity, NHWC like x;   x_next = x - dt * velocity",
+        "sampling": {"steps": 8, "shift": 3.0,
+                     "times": "3u/(1+2u), u = linspace(1,0,9);  dt = t_i - t_{i+1}",
+                     "time_feat": "cat(cos(a), sin(a)), a = (v*1000) * 10000^(-k/128), k=0..127, v in {t, dt}"},
+        "guidance": {"attribute_cfg": 3.0, "pose_guidance": 1.5, "note": "baked into the weights"},
+        "batching": "files with a `batch` field in files{} have B as the leading dimension of every input / the output; "
+                    "samples are independent (own t, dt, attributes, mask, pose_present)",
+    }
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--source", type=Path, default=Path("Legit-DiT"), help="local copy of the HF repo")
@@ -67,6 +87,10 @@ def main(argv=None):
     p.add_argument("--taef2-variant", choices=["distill", "base"], default="distill",
                    help="TAEF2 weights: distill = decoder fine-tuned on Legit-DiT data (heyanzhuo/Legit-DiT, default), "
                         "base = original madebyollin/taef2")
+    p.add_argument("--batch", nargs="+", type=int, default=[1], metavar="N",
+                   help="static batch sizes to export.  1 = the normal file; N>1 writes <name>-b<N>.tflite (same weights, "
+                        "N independent samples per call) for the web demo's batched feed; with the taef2 parts it writes "
+                        "legit-taef2-decoder-b<N>.tflite.  Use --merge-manifest when exporting only N>1.")
     p.add_argument("--merge-manifest", action="store_true",
                    help="update an existing <out>/manifest.json instead of starting a new one "
                         "(e.g. `--parts taef2-decoder taef2-encoder --merge-manifest`)")
@@ -106,44 +130,35 @@ def main(argv=None):
 
     if "dit" in a.parts:
         for v in a.variants:
-            name = prefix + VARIANTS[v][1]
-            print(f"[dit:{v}] {ckpt[v]}", flush=True)
-            sd, run, md = read_checkpoint(ckpt[v])
-            spec = DiTSpec.from_state(sd, run)
-            del sd
-            out = convert_dit(ckpt[v], a.out / f"{name}.tflite", a.gelu_approx, a.lightweight)
-            files = [out]
-            if a.fp16_weights:
-                files.append(to_fp16_weights(out, a.out / f"{name}.fp16.tflite"))
-            for f in files:
-                manifest["files"][f.name] = {"kind": "dit", "variant": v, "bytes": f.stat().st_size,
-                                             "sha256": sha256(f), "checkpoint_step": md.get("checkpoint_step"),
-                                             "steps": VARIANT_STEPS[v]}
-            io = {
-                "latent_nhwc": [1, *spec.latent_hw, spec.in_channels],
-                "pose_mask_nhwc": [1, *spec.mask_hw, 1],
-                "time_feat": [1, spec.time_dim], "step_feat": [1, spec.time_dim],
-                "global_onehot": [1, len(spec.global_sizes), spec.global_pad],
-                "local_onehot": [1, len(spec.local_sizes), spec.local_pad],
-                "global_sizes": spec.global_sizes, "local_sizes": spec.local_sizes,
-                "inputs": ["x", "time_feat", "step_feat", "global_onehot", "local_onehot",
-                           "pose_mask", "pose_present"],
-                "output": "velocity, NHWC like x;   x_next = x - dt * velocity",
-                "sampling": {"steps": 8, "shift": 3.0,
-                             "times": "3u/(1+2u), u = linspace(1,0,9);  dt = t_i - t_{i+1}",
-                             "time_feat": "cat(cos(a), sin(a)), a = (v*1000) * 10000^(-k/128), k=0..127, v in {t, dt}"},
-                "guidance": {"attribute_cfg": 3.0, "pose_guidance": 1.5, "note": "baked into the weights"},
-            }
-            if v in MASK_VARIANTS:
-                # own vocabulary -> own I/O spec; the top-level "dit" keeps describing the original students
-                io["attributes"] = MASK_ATTRIBUTES_OUT
-                manifest.setdefault("dit_variants", {})[v] = io
+            for B in a.batch:
+                name = prefix + VARIANTS[v][1] + (f"-b{B}" if B > 1 else "")
+                print(f"[dit:{v} batch {B}] {ckpt[v]}", flush=True)
+                sd, run, md = read_checkpoint(ckpt[v])
+                spec = DiTSpec.from_state(sd, run)
+                del sd
+                out = convert_dit(ckpt[v], a.out / f"{name}.tflite", a.gelu_approx, a.lightweight, batch=B)
+                files = [out]
+                if a.fp16_weights:
+                    files.append(to_fp16_weights(out, a.out / f"{name}.fp16.tflite"))
                 for f in files:
-                    manifest["files"][f.name]["attributes"] = MASK_ATTRIBUTES_OUT
-                manifest.setdefault("dit", io)
-            else:
-                manifest["dit"] = io
-                manifest.setdefault("dit_variants", {})[v] = io
+                    manifest["files"][f.name] = {"kind": "dit", "variant": v, "bytes": f.stat().st_size,
+                                                 "sha256": sha256(f), "checkpoint_step": md.get("checkpoint_step"),
+                                                 "steps": VARIANT_STEPS[v]}
+                    if B > 1:
+                        manifest["files"][f.name]["batch"] = B
+                    if v in MASK_VARIANTS:
+                        manifest["files"][f.name]["attributes"] = MASK_ATTRIBUTES_OUT
+                if B > 1:
+                    continue   # the I/O spec below is per-sample; a batched file only adds a leading dimension
+                io = dit_io(spec)
+                if v in MASK_VARIANTS:
+                    # own vocabulary -> own I/O spec; the top-level "dit" keeps describing the original students
+                    io["attributes"] = MASK_ATTRIBUTES_OUT
+                    manifest.setdefault("dit_variants", {})[v] = io
+                    manifest.setdefault("dit", io)
+                else:
+                    manifest["dit"] = io
+                    manifest.setdefault("dit_variants", {})[v] = io
 
     if any(x.startswith("taef2") for x in a.parts) and not a.tiny:
         from legit_litert.taef2 import resolve_taef2
@@ -153,9 +168,10 @@ def main(argv=None):
         weights = resolve_taef2(taef2_dir, a.taef2_variant)
         spec_hw = manifest.get("dit", {}).get("latent_nhwc", [1, 36, 24, 32])[1:3]
         print(f"[taef2:{a.taef2_variant}]", weights, flush=True)
-        for part, f in convert_taef2(taef2_dir, a.out, tuple(spec_hw), want, a.lightweight, a.taef2_variant).items():
-            manifest["files"][f.name] = {"kind": f"taef2-{part}", "bytes": f.stat().st_size, "sha256": sha256(f),
-                                         "taef2_variant": a.taef2_variant}
+        for B in a.batch:
+            for part, f in convert_taef2(taef2_dir, a.out, tuple(spec_hw), want, a.lightweight, a.taef2_variant, batch=B).items():
+                manifest["files"][f.name] = {"kind": f"taef2-{part}", "bytes": f.stat().st_size, "sha256": sha256(f),
+                                             "taef2_variant": a.taef2_variant, **({"batch": B} if B > 1 else {})}
         info = manifest.setdefault("taef2", {})
         # a partial re-conversion (e.g. decoder only) must not claim the other half came from the same weights
         info.setdefault("weights", {})

@@ -11,7 +11,7 @@ export interface DitIo {
 }
 
 export interface Manifest {
-  files: Record<string, { kind: string; bytes: number; sha256: string; variant?: string; attributes?: string; steps?: number }>;
+  files: Record<string, { kind: string; bytes: number; sha256: string; variant?: string; attributes?: string; steps?: number; batch?: number; act_peak_bytes?: number }>;
   /** I/O spec of the original students */
   dit: DitIo;
   /** per-variant I/O spec (the mask-refine students have bigger one-hot tables) */
