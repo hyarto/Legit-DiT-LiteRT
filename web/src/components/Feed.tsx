@@ -279,12 +279,6 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
               🎯 Taste{tasteStats.n > 0 ? <span className="ml-1 text-[11px] text-zinc-400">👍{tasteStats.likes} 👎{tasteStats.dislikes}</span> : null}
             </button>
             <button
-              className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${smooth ? "chip-on" : ""}`}
-              aria-pressed={smooth}
-              onClick={() => { setFeedSettings({ smooth: !smooth }); say(smooth ? "Smooth scroll off" : `Smooth scroll on · generates only while you are not scrolling, ${prefetchScreens(status.backend === "wasm", true)} screens ahead`); }}
-              title="Low-power smooth-scroll mode: the feed only generates while you are not scrolling (at full speed, with a deeper look-ahead)"
-            >🐢 Smooth scroll</button>
-            <button
               className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${flavorModel(flavor) === "maskrefine" ? "chip-on" : ""} ${maskAvailable ? "" : "opacity-40"}`}
               disabled={!maskAvailable}
               aria-pressed={flavorModel(flavor) === "maskrefine"}
@@ -299,6 +293,16 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
               title={maskAvailable ? "Mask-guided feed: Feather Mix V2 students + a leg-pose silhouette per card (also in Settings)" : "The release has no mask-refine feed model"}
             >🦵 Mask guide</button>
           </div>
+          {/* low-power smooth-scroll toggle: outside the sideways chip strip so it is always on screen (also in Settings → Endless feed → Scrolling) */}
+          <button
+            className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${smooth ? "chip-on" : ""}`}
+            aria-pressed={smooth}
+            aria-label="Low-power smooth scroll"
+            onClick={() => { setFeedSettings({ smooth: !smooth }); say(smooth ? "Smooth scroll off" : `Smooth scroll on · generates only while you are not scrolling, ${prefetchScreens(status.backend === "wasm", true)} screens ahead`); }}
+            title="Low-power smooth-scroll mode: the feed only generates while you are not scrolling (at full speed, with a deeper look-ahead)"
+          >
+            <span className={smooth && status.holding ? "opacity-60" : ""}>🐢</span><span className="ml-1 hidden sm:inline">Smooth scroll{smooth ? " · on" : ""}</span>{smooth && <span className="ml-1 text-[11px] sm:hidden">on</span>}
+          </button>
           <span className="hidden whitespace-nowrap text-xs text-zinc-500 lg:inline">{g.cols} cols · {g.perScreen} cards / screen</span>
           <button className="chip shrink-0 whitespace-nowrap py-1.5 text-xs" onClick={() => setHud((v) => !v)} aria-label="feed engine status">
             <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${status.phase === "ready" ? "bg-emerald-400" : status.phase === "error" ? "bg-red-400" : "animate-pulse bg-amber-400"}`} />

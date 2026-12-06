@@ -209,7 +209,8 @@ PW_DIR=... node scripts/feed-scroll-test.mjs                                    
 * 点开图片的 8 步精修**不受影响**(那时 feed 没在滚动);feed 的 HUD(状态胶囊)里会显示 `on hold while scrolling / generating at full speed`。
 * 默认关闭;`?smooth=` 只对本次加载生效,设置保存在 localStorage。
 
-> 验证:空闲检测逻辑用桩 `window` 单测过(连续滚动不触发空闲、静止后只触发一次、翻页键);类型检查与构建通过。真机掉帧改善没有在沙箱里测(没有 GPU / 触屏)。
+> 修复说明:最初那次提交引用了 `scrollActivity.ts` 却漏提交了该文件,`tsc` / `vite build` 会失败,所以这个模式一直没有真正发布;现已补上。🐢 开关也从横向滚动的 chip 条里挪到了状态胶囊旁边(手机上始终可见)。
+> 验证:`web/scripts/scroll-activity-test.mjs`(esbuild 打包 + jsdom)覆盖:页面 scroll / wheel / 手指拖动(含停顿)/ 翻页键 → 保持"滑动中"、静止 160 ms 后空闲回调只触发一次、内层元素滚动与点按抖动被忽略、取消订阅;类型检查与构建通过。真机掉帧改善没有在沙箱里测(没有 GPU / 触屏 / 可运行的浏览器)。
 
 ### Feed 推理设置:fp16 与批量推理(Settings → Feed inference)
 
