@@ -118,3 +118,13 @@ export const batchName = (file: string, b: number) => (b > 1 ? file.replace(/\.t
 /** How many whole screens below the current one are pre-generated (WebGPU; Wasm is ~100x slower, so 1 there). */
 export const PREFETCH_SCREENS = 5;
 export const PREFETCH_SCREENS_WASM = 1;
+
+/**
+ * Smooth-scroll (low-power) mode: generation only happens while the page is not being scrolled, so the GPU never competes with
+ * the compositor – and because every idle moment is then spent at full speed, the look-ahead is much deeper to make up for the
+ * time lost while scrolling.
+ */
+export const PREFETCH_SCREENS_SMOOTH = 12;
+export const PREFETCH_SCREENS_SMOOTH_WASM = 3;
+export const prefetchScreens = (wasm: boolean, smooth: boolean) =>
+  smooth ? (wasm ? PREFETCH_SCREENS_SMOOTH_WASM : PREFETCH_SCREENS_SMOOTH) : wasm ? PREFETCH_SCREENS_WASM : PREFETCH_SCREENS;

@@ -15,6 +15,7 @@ import { onehot, type Vocab } from "./attributes";
 import { DECODER_FILES, FEED_STEPS, HQ_STEPS, batchName, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind } from "./config";
 import type { FeedItem, FeedStore } from "./feed";
 import { imageDataToBlob, toUnit, unitToImageData } from "./image";
+import { isScrolling, onScrollIdle } from "./scrollActivity";
 import { Pipeline, assertAlive, ensureRuntime, flowSchedule, gaussianNoise, timeFeatures, webgpuUsable, type Backend, type BackendChoice, type Loaded } from "./pipeline";
 
 export type Key = "fast" | "dec" | "hq";
@@ -32,6 +33,10 @@ export interface EngineStatus {
   busy: string;
   /** cards advanced per DiT call (1 = no batching) */
   batch: number;
+  /** smooth-scroll mode: the feed only works while the page stands still */
+  smooth: boolean;
+  /** smooth-scroll mode and the page is being scrolled right now → feed work is on hold */
+  holding: boolean;
 }
 
 interface Sampler { x: Float32Array; i: number; times: Float32Array; gOne: Float32Array; lOne: Float32Array; seed: number; mask?: Float32Array }
@@ -69,6 +74,9 @@ export class FeedEngine {
   private backend: Backend = "wasm";
   /** static batch size of the compiled feed DiT (cards per GPU call) */
   private B = 1;
+  /** smooth-scroll mode: feed work (and the background compile of the 8-step model) waits for the page to stand still */
+  private smooth = false;
+  private offIdle: () => void = () => {};
   private st: EngineStatus;
   status: EngineStatus;
   log: (m: string) => void = () => {};
@@ -94,10 +102,11 @@ export class FeedEngine {
     this.zeroMask = new Float32Array(MH * MW);
     const m = (): ModelInfo => ({ state: "idle", loaded: 0, total: 0 });
     if (hqKind === "cfg8" && !manifest.files[hqFile(flavor, "cfg8")]) hqKind = "cfg4";
-    this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "", batch: this.B };
+    this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "", batch: this.B, smooth: false, holding: false };
     this.status = this.st;
     document.addEventListener("visibilitychange", this.onVis);
     store.onReplace = (id) => { this.jobs.delete(id); };
+    this.offIdle = onScrollIdle(() => { if (this.smooth) this.wake(); });
   }
 
   // ------------------------------------------------------------------ observable status
@@ -143,6 +152,19 @@ export class FeedEngine {
     this.wake();
   }
 
+  /**
+   * Low-power smooth-scroll mode.  While the page is being scrolled the engine starts no new feed atom (the one in flight
+   * finishes – atoms are a single DiT step / decode); as soon as scrolling has stopped it runs flat out, without the
+   * one-frame breather it normally leaves between atoms.  The viewer's 8-step refine is not held back (the feed is not moving then).
+   */
+  setSmooth(on: boolean) {
+    if (on === this.smooth) return;
+    this.smooth = on; this.st.smooth = on;
+    if (!on) this.st.holding = false;
+    this.emit(true);
+    this.wake();
+  }
+
   pause(p: boolean) { this.paused = p; this.st.paused = p; this.emit(true); if (!p) this.wake(); }
 
   /**
@@ -164,6 +186,7 @@ export class FeedEngine {
   dispose() {
     this.disposed = true;
     document.removeEventListener("visibilitychange", this.onVis);
+    this.offIdle();
     this.release();
     this.wake();
   }
@@ -317,7 +340,8 @@ export class FeedEngine {
         this.st.busy = atom.name; this.emit();
         this.running = (async () => { try { await atom.run(); } catch (e) { await this.onError(e, atom); } })();
         await this.running;
-        await (atom.kind === "feed" ? frame() : tick());
+        // smooth mode: the page stands still whenever we get here – no need to leave the compositor a frame
+        await (atom.kind === "feed" && !this.smooth ? frame() : tick());
       }
     } finally { this.looping = false; }
   }
@@ -330,6 +354,11 @@ export class FeedEngine {
     const rj = this.refineJob;
     if (rj && rj.cancelled) this.refineJob = null;
     else if (rj) { const a = this.refineAtom(rj); if (a) return a; }
+
+    // smooth-scroll mode: nothing else (feed cards, background compile) starts while the user is scrolling
+    const hold = this.smooth && isScrolling();
+    if (hold !== this.st.holding) { this.st.holding = hold; this.emit(); }
+    if (hold) return null;
 
     // 2. background compile of the 8-step model (never while a refine job still has runnable work – handled above)
     if (this.st.hqKind === "cfg8" && !this.loaded.hq && this.bytes.hq && this.inViewPending === 0)

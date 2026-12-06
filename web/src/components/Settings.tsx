@@ -11,7 +11,7 @@ import {
   autoBudgetMB, availableBatches, benchKey, budgetMB, chooseBatch, footprintMB, getBenchState, getFeedPerf, setBenchState, setFeedPerf,
   subscribeBench, subscribeFeedPerf, type PrecisionPref,
 } from "../lib/feedPerf";
-import { batchName, feedFile, hqFile } from "../lib/config";
+import { batchName, feedFile, hqFile, prefetchScreens } from "../lib/config";
 import { BUILD, applyUpdate, buildLabel, checkForUpdate, getPwa, promptInstall, refreshStorage, repairApp, requestPersist, subscribePwa } from "../lib/pwa";
 import {
   MIRRORS, getActiveSource, getSettings, normalizeMirror, setSettings, subscribeSource, testMirrors,
@@ -245,6 +245,15 @@ export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifes
         </details>
       )}
       <p className="mt-2 text-[11px] text-zinc-500">Also switchable with the 🧬 / 🦵 buttons on the feed bar, or <code>?feedmodel=maskrefine</code>, <code>?mask=1</code> / <code>?mask=0</code> in the URL. Switching starts a fresh batch; the models you already saved stay saved.</p>
+
+      <h4 className="mb-1.5 mt-4 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Scrolling</h4>
+      <div className="grid gap-2">
+        <Choice sel={!fs.smooth} title="Normal" onClick={() => setFeedSettings({ smooth: false })}
+          desc={`Generate in the background all the time, a frame of breathing room between steps; up to ${prefetchScreens(false, false)} screens ahead`} />
+        <Choice sel={fs.smooth} title="🐢 Low-power smooth scroll" onClick={() => setFeedSettings({ smooth: true })}
+          desc={`For weak phones / integrated GPUs that stutter while the feed is generating. The feed starts no GPU work while you scroll (a step that is already running finishes first) and runs flat out the moment you stop – and since scrolling costs generation time, it looks up to ${prefetchScreens(false, true)} screens ahead instead of ${prefetchScreens(false, false)} (Wasm: ${prefetchScreens(true, true)} instead of ${prefetchScreens(true, false)}). Opening an image still refines it right away.`} />
+      </div>
+      <p className="mt-2 text-[11px] text-zinc-500">Also on the feed bar (🐢) or <code>?smooth=1</code> / <code>?smooth=0</code> in the URL.</p>
 
       <h4 className="mb-1.5 mt-4 text-[11px] font-medium uppercase tracking-wide text-zinc-500">For you</h4>
       <div className="card"><TastePanel compact /></div>

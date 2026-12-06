@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Manifest } from "../lib/assets";
 import type { Vocab } from "../lib/attributes";
-import { PREFETCH_SCREENS, PREFETCH_SCREENS_WASM, feedFile, flavorModel, hqFile, type FeedFlavor, type HqKind } from "../lib/config";
+import { prefetchScreens, feedFile, flavorModel, hqFile, type FeedFlavor, type HqKind } from "../lib/config";
 import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { taste } from "../lib/foryou";
 import { POSE_EVERY, POSE_WINDOW, poseHead, upcomingEntries } from "../lib/posestream";
@@ -38,6 +38,7 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
   const fset = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
   const maskAvailable = !!maskVocab && !!manifest.files[feedFile("mask")];
   const flavor: FeedFlavor = resolveFlavor(fset, maskAvailable);
+  const smooth = fset.smooth;
   const feedVocab = flavorModel(flavor) === "maskrefine" ? maskVocab! : vocab;
   const [theme, setTheme] = useState<ThemeId>("mix");
   const [store, setStore] = useState(() => new FeedStore(feedVocab, newSeed(), "mix", flavor));
@@ -99,6 +100,7 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
       eng = new FeedEngine(pipe, manifest, feedVocab, storeRef.current, choice, hq, flavor, { batch: bc.batch });
       eng.log = log;
       eng.onFp16Fail = () => markFp16Bad(adapter);
+      eng.setSmooth(getFeedSettings().smooth);
       engineRef.current = eng;
       setEngine(eng);
     }
@@ -129,6 +131,8 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
     return () => { stop = true; };
   }, [active, flavor, store, poseTick]);
   useEffect(() => { engine?.setHqKind(hqKind); }, [engine, hqKind]);
+  // low-power smooth-scroll mode: the engine only works while the page stands still
+  useEffect(() => { engine?.setSmooth(smooth); }, [engine, smooth]);
 
   // ------------------------------------------------------------ viewport
   useEffect(() => {
@@ -177,14 +181,16 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
   const n = store.items.length;
   const layout = useMemo(() => masonry(store.items.map((i) => i.crop), g), [n, store, g]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // how far below the viewer cards are generated ahead: N whole screens (1 on the slow Wasm backend; smooth-scroll mode looks much further ahead)
+  const prefetch = prefetchScreens(status.backend === "wasm", smooth);
+
   // endless: keep placeholders laid out far enough below the viewer (one *screen* of cards at a time)
   useEffect(() => {
     if (!active) return;
-    if (layout.height < relScroll() + size.vh * (PREFETCH_SCREENS + 2)) store.appendSpread(g.perScreen);
-  }, [active, layout.height, bucket, size.vh, g.perScreen, store, relScroll, version]);
+    if (layout.height < relScroll() + size.vh * (prefetch + 2)) store.appendSpread(g.perScreen);
+  }, [active, layout.height, bucket, size.vh, g.perScreen, store, relScroll, version, prefetch]);
 
-  // what to generate: the current screen first, then up to N whole screens below (only 1 on the slow Wasm backend)
-  const prefetch = status.backend === "wasm" ? PREFETCH_SCREENS_WASM : PREFETCH_SCREENS;
+  // what to generate: the current screen first, then up to N whole screens below
   useEffect(() => {
     if (!engine || !active) return;
     const rel = relScroll();
@@ -273,6 +279,12 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
               🎯 Taste{tasteStats.n > 0 ? <span className="ml-1 text-[11px] text-zinc-400">👍{tasteStats.likes} 👎{tasteStats.dislikes}</span> : null}
             </button>
             <button
+              className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${smooth ? "chip-on" : ""}`}
+              aria-pressed={smooth}
+              onClick={() => { setFeedSettings({ smooth: !smooth }); say(smooth ? "Smooth scroll off" : `Smooth scroll on · generates only while you are not scrolling, ${prefetchScreens(status.backend === "wasm", true)} screens ahead`); }}
+              title="Low-power smooth-scroll mode: the feed only generates while you are not scrolling (at full speed, with a deeper look-ahead)"
+            >🐢 Smooth scroll</button>
+            <button
               className={`chip shrink-0 whitespace-nowrap py-1.5 text-sm ${flavorModel(flavor) === "maskrefine" ? "chip-on" : ""} ${maskAvailable ? "" : "opacity-40"}`}
               disabled={!maskAvailable}
               aria-pressed={flavorModel(flavor) === "maskrefine"}
@@ -314,7 +326,7 @@ export function Feed({ manifest, vocab, maskVocab, pipe, active, choice, precisi
         })}
       </div>
 
-      {hud && <Hud s={status} g={g} hqKind={hqKind} setHqKind={setHqKind} manifest={manifest} flavor={flavor} n={n} head={poseHead(Math.max(0, visible.length ? visible[visible.length - 1] : 0))} onClose={() => setHud(false)} />}
+      {hud && <Hud prefetch={prefetch} s={status} g={g} hqKind={hqKind} setHqKind={setHqKind} manifest={manifest} flavor={flavor} n={n} head={poseHead(Math.max(0, visible.length ? visible[visible.length - 1] : 0))} onClose={() => setHud(false)} />}
 
       {tasteOpen && (
         <div className="fixed inset-x-0 bottom-0 z-40 max-h-[70vh] overflow-y-auto rounded-t-2xl border border-white/10 bg-zinc-950/95 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur animate-[sheet_.2s_ease-out_both] sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-[3.6rem] sm:w-[340px] sm:rounded-2xl">
@@ -452,8 +464,8 @@ function LoadBanner({ s, flavor }: { s: EngineStatus; flavor: FeedFlavor }) {
   );
 }
 
-function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, head, onClose }: {
-  s: EngineStatus; g: ReturnType<typeof geometry>; hqKind: HqKind; setHqKind: (k: HqKind) => void; manifest: Manifest; flavor: FeedFlavor; n: number; head: number; onClose: () => void;
+function Hud({ prefetch, s, g, hqKind, setHqKind, manifest, flavor, n, head, onClose }: {
+  prefetch: number; s: EngineStatus; g: ReturnType<typeof geometry>; hqKind: HqKind; setHqKind: (k: HqKind) => void; manifest: Manifest; flavor: FeedFlavor; n: number; head: number; onClose: () => void;
 }) {
   const row = (k: Key, label: string) => {
     const m = s.models[k];
@@ -484,6 +496,7 @@ function Hud({ s, g, hqKind, setHqKind, manifest, flavor, n, head, onClose }: {
         <div className="mt-0.5 truncate">{s.busy ? `working: ${s.busy}` : "idle"}</div>
         {flavor === "mask" && <div className="mt-0.5">pose stream: {head + 1} poses introduced · live window #{Math.max(0, head - POSE_WINDOW + 1) + 1}–#{head + 1}</div>}
       </div>
+      {s.smooth && <div className="mt-2 text-[11px] text-emerald-300/80">🐢 smooth scroll · {s.holding ? "on hold while scrolling" : "generating at full speed"} · {prefetch} screens ahead</div>}
       <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
         8-step model
         {(["cfg8", "cfg4"] as HqKind[]).map((k) => (

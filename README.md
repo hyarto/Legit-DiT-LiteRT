@@ -199,6 +199,18 @@ PW_DIR=... node scripts/feed-scroll-test.mjs                                    
 
 > 同样的诚实声明:沙箱没有真 GPU,feed 里的 DiT 没有在 WebGPU 上跑过(软件 WebGPU 要 4–5 GB);cfg4 与 cfg8 是同一结构、同一套算子,cfg8 的 WebGPU 全加速结论适用。
 
+### 低功耗平滑滚动模式(Settings → Endless feed → Scrolling,feed 栏 🐢,或 `?smooth=1|0`)
+
+给滑动时会掉帧的弱设备(低端手机 / 核显)用的选项。开启后:
+
+* **滑动时不起新的 GPU 活**:`web/src/lib/scrollActivity.ts` 监听 `scroll / wheel / touchmove / 翻页键`(惯性滚动也会持续触发 `scroll`,所以手指离开后的滑行也算),最后一个事件之后静止 160 ms 才算"空闲"。引擎的调度循环(`FeedEngine.pick`)在滑动期间不再开始任何 feed 原子(DiT 一步 / 一次解码)和 8 步模型的后台编译 —— 已经在跑的那一个原子会先跑完(原子本来就是最小粒度)。
+* **一停下就全速**:空闲后原子之间不再留一帧给合成器(普通模式是 `requestAnimationFrame` 一次),连续跑满。
+* **预加载上限更大**:滑动要损失生成时间,所以往下预生成 **12 屏**(WebGPU,普通模式 5 屏)/ **3 屏**(Wasm,普通模式 1 屏),占位卡片的铺设也随之加深(`prefetchScreens()` in `config.ts`)。
+* 点开图片的 8 步精修**不受影响**(那时 feed 没在滚动);feed 的 HUD(状态胶囊)里会显示 `on hold while scrolling / generating at full speed`。
+* 默认关闭;`?smooth=` 只对本次加载生效,设置保存在 localStorage。
+
+> 验证:空闲检测逻辑用桩 `window` 单测过(连续滚动不触发空闲、静止后只触发一次、翻页键);类型检查与构建通过。真机掉帧改善没有在沙箱里测(没有 GPU / 触屏)。
+
 ### Feed 推理设置:fp16 与批量推理(Settings → Feed inference)
 
 **GPU 精度(仅 feed)**:Auto(GPU 有 `shader-f16` 且之前没在这块 GPU 上失败过就用 fp16)/ **Allow fp16** / fp32 only。fp16 出现 NaN / 全常数输出时,整个 feed 自动切回 fp32 并重算在途卡片;Auto 会记住"这块适配器上 fp16 不行"(可在设置里忘掉)。没有 `shader-f16` 的 GPU 上 fp16 选项直接禁用(否则 LiteRT.js 会生成无效 WGSL、GPU 静默返回 0)。URL:`?feedprec=auto|fp16|fp32`。
