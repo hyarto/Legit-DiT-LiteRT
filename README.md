@@ -5,7 +5,7 @@
 | 产物 | 说明 | 大小 |
 |---|---|---|
 | `legit-dit-original-cfg8.tflite` | original CFG 8,单步速度场 | 243 MB |
-| `legit-dit-maskrefine-cfg8.tflite` | mask-refine CFG 8,单步速度场 | 243 MB |
+| `legit-dit-maskrefine-cfg8.tflite` | mask-refine **Aspen 8**(Willow/Aspen,HF `01f8e50d`),单步速度场 | 319 MB |
 | `legit-vae-decoder.tflite` | 归一化 latent → RGB | 200 MB |
 | `legit-vae-encoder.tflite` | RGB → 归一化 latent(img2img 用) | 139 MB |
 | `legit-taef2-decoder.tflite` | **TAEF2 解码器(蒸馏版)**:[madebyollin/taef2](https://huggingface.co/madebyollin/taef2) 的解码器在 Legit-DiT 自己的数据上微调([`taef2-distill.safetensors`](https://huggingface.co/heyanzhuo/Legit-DiT/blob/main/taef2-distill.safetensors)),归一化 latent → RGB,web demo 默认使用 | 5.7 MB |
@@ -18,6 +18,29 @@
 
 ![reference / original / mask / mask-refine+pose](docs/compare.png)
 *官方 cfg8 样图 · 本项目 tflite(original) · 羽化 pose mask · tflite(mask-refine)+mask,seed 42,8 步*
+
+## Mask Refine 更新:Willow / Aspen(HF `01f8e50d`)
+
+HF 的 `mask-refine/` 换成了 Willow(teacher,24 步)+ **Aspen**(61.1M 稠密学生,EMA 权重)。本项目转换的是 Aspen:`mask-refine/cfg8.safetensors`(Aspen 8,step 6400)和 `mask-refine/cfg4.safetensors`(Aspen 4,step 4800),并已替换 pre-release `v0.1.0-pre` 里的
+`legit-dit-maskrefine-cfg8.tflite`、`legit-dit-maskrefine-cfg4.tflite`、`legit-dit-maskrefine-cfg4-b2.tflite`、`legit-dit-maskrefine-cfg4-b4.tflite`,以及 `attributes-maskrefine.json` 和 `manifest.json`。
+
+* **词表扩大了(旧词表的超集)**:`garment_description` 465 → 1742(one-hot 表 `[1,20,1742]`),`style` +`sweet / sweet_preppy / sweet_retro`,`garment_color` +`olive / teal / yellow`,`garment_pattern` +`stripe`,`hosiery_color` +`blue / yellow`,`hosiery_material` +`acrylic / silk`,`hosiery_type` +`toeless`,`shoe_presence` +`absent`。转换脚本不用改,one-hot 尺寸由 checkpoint 推断并与新词表核对一致(global `[12,22]`)。因为 embedding 表变大,文件从 260 MB 变为 319 MB。
+* **web 不需要改接口**:one-hot 尺寸、词表文件名都来自 manifest;`maskfeed.ts` 补了新颜色同义词、`stripe` 图案和 `sweet*` 风格的映射;`onehot()` 现在在“词表比模型表大”时直接报错(而不是静默点亮错位的槽),提示刷新页面取匹配的词表。
+* **验证**(CPU LiteRT vs PyTorch,`docs/verify_report_maskrefine.json` / `verify_report_maskrefine-cfg4.json`):max abs ≤ 1.1e-5,无 rank>4 张量;batch 版 b2 / b4 与 b1 **逐位一致**(误差 0.0,槽位互换仍独立,`docs/verify_report_batch_maskrefine.json`);release 上的文件已按 manifest 的 sha256 回读校验。
+* **端到端**(官方示例的属性 + 羽化 mask,seed 42,TAEF2 解码):下图依次为 mask · 官方 Willow 24 步 · 官方 Aspen 8 · **本项目 cfg8** · 官方 Aspen 4 · **本项目 cfg4**。官方图由 CUDA 的随机数生成,噪声不同,所以只比较语义(牛仔迷你裙 / 白袜 / 白运动鞋),不比像素。
+
+![mask · Willow 24 · Aspen 8 · ours cfg8 · Aspen 4 · ours cfg4](docs/maskrefine-willow-aspen-compare.png)
+
+重新转换并替换 release(令牌只放环境变量):
+
+```bash
+python -c "from pathlib import Path; from legit_litert import fetch as f; [f.download(r, Path('Legit-DiT'), force=True) for r in (*f.SMALL, 'mask-refine/cfg8.safetensors', 'mask-refine/cfg4.safetensors')]"
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants maskrefine maskrefine-cfg4 --no-download --merge-manifest     # 先把 release 的 manifest.json 放进 dist/
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants maskrefine-cfg4 --batch 2 4 --no-download --merge-manifest
+python scripts/verify.py --source Legit-DiT --out dist --variants maskrefine maskrefine-cfg4 --dit-only
+python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/legit-dit-maskrefine-*.tflite     # 重新转换会清掉 act_peak_bytes
+GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-maskrefine-*.tflite dist/attributes-maskrefine.json dist/manifest.json   # 权重在前,manifest 最后
+```
 
 ## 为了 GPU offload 做了什么
 
@@ -158,7 +181,7 @@ pytest tests -q
 
 ### Mask 引导的 Feed(Settings → Endless feed,或 feed 栏上的 🦵 按钮,或 `?mask=1`)
 
-* 用 **Feather Mix V2 mask-refine cfg4**(release 里的 `legit-dit-maskrefine-cfg4.tflite`,HF `82248645` 重新转换,sha256 与 manifest 一致)代替 original cfg4;点开卡片的 8 步精修用 mask-refine cfg8。
+* 用 **Feather Mix V2 mask-refine cfg4**(release 里的 `legit-dit-maskrefine-cfg4.tflite`,现为 Willow/Aspen 的 **Aspen 4**,HF `01f8e50d` 重新转换,sha256 与 manifest 一致)代替 original cfg4;点开卡片的 8 步精修用 mask-refine cfg8。
 * 腿模 + 羽化已移植为 TypeScript(`web/src/lib/legrig.ts`,姿势 / 相机 / IK 对应 HF `mask-refine/leg-mask/leg_rig.py` / `generate_mask.py`)。**v2 剪影更圆润、更像真人**(见下图):腿沿平滑中心线扫掠(膝盖是弧线不是折角),大腿—小腿—脚踝按人体比例变化,骨盆底部做成圆拱、髋与大腿衔接(没有髋部台阶和“方顶”的腿缝),鞋是 16 截面 × 32 段放样;栅格先做闭运算(交叉腿之间的细缝/小洞像真人一样合上)、再圆角化并给软边,**然后**才是 2 px 高斯羽化。因此 mask 不再与 Python 版逐像素一致(v1 的 IoU 0.998 仅适用于旧版)。6 个姿势 × 多个相机视角 × 3 种体型 × 4 类鞋,首次使用时在空闲时间预渲染并缓存,生成时不再等 CPU 光栅化。
 * 每张卡:随机选一个 `garment_description`,由它推出 outfit / 颜色 / 材质 / 光泽 / 图案 / 风格;`leg_build`、`shoe_type`、`leg_pose` 由 mask 决定(互相一致),其余属性随机。mask-refine 使用自己的词表 `attributes-maskrefine.json`(global 12 × 19、local 20 × 465)。
 * Settings 里可切换 “Attributes only / Mask-guided”,并预览缓存的姿势;mask-refine cfg4 也出现在离线保存列表里。
