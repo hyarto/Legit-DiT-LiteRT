@@ -1,5 +1,5 @@
-import { PRESETS, randomLabels, sanitize, type Labels, type Vocab } from "./attributes";
-import { flavorModel, type FeedFlavor, type Variant } from "./config";
+import { PRESETS, sanitize, type Labels, type Vocab } from "./attributes";
+import type { FeedFlavor, Variant } from "./config";
 import type { MaskSpec } from "./legrig";
 import { attachMask, randomMaskLabels } from "./maskfeed";
 import { chooseCandidate, featuresOf, taste, type Feats } from "./foryou";
@@ -17,7 +17,7 @@ export interface FeedItem {
   crop: number;
   title: string;
   tint: string;
-  /** the student family that generated the card (its attributes are in that family's vocabulary) */
+  /** the student family that generated the card (always the mask-refine students now) */
   variant: Variant;
   /** mask-guided feed: the 96×144 leg-pose silhouette (shared with the mask cache – never mutate) and how it was rendered */
   mask?: Float32Array;
@@ -75,7 +75,7 @@ const CROPS = [1.5, 1.5, 1.5, 1.34, 1.34, 1.2];
 
 const pretty = (s: string) => s.replace(/_/g, " ");
 
-export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: ThemeId, flavor: FeedFlavor = "plain", recent: FeedItem[] = [], salt = 0): FeedItem {
+export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: ThemeId, flavor: FeedFlavor = "mask", recent: FeedItem[] = [], salt = 0): FeedItem {
   const rnd = mulberry32(((feedSeed * 0x9e3779b1 + index * 0x85ebca6b) ^ Math.imul(salt, 0x27d4eb2f)) >>> 0);
   let labels: Labels;
   // mask-guided feed: the poses evolve with the position – a sliding window over an endless pose stream (posestream.ts)
@@ -83,7 +83,7 @@ export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: T
   let entry: ReturnType<typeof drawEntry> | undefined;
   if (theme === "mix") {
     // "For you": candidates scored by the on-device taste model (random while nothing has been rated yet)
-    const gen = (r: () => number) => (flavor !== "plain" ? randomMaskLabels(vocab, r) : randomLabels(vocab, r));
+    const gen = (r: () => number) => randomMaskLabels(vocab, r);
     const c = chooseCandidate({ vocab, rnd, gen, window, recent: recent.slice(-10).map((i) => i.feats) });
     labels = c.labels; entry = c.entry;
   } else {
@@ -107,7 +107,7 @@ export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: T
   const title = [color, labels.global.outfit, labels.global.style].filter(Boolean).map(pretty).join(" · ") || "outfit";
   const pose = maskSpec?.pose;
   return {
-    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", variant: flavorModel(flavor), mask, maskSpec,
+    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", variant: "maskrefine", mask, maskSpec,
     key: `${feedSeed}:${index}:${salt}`, feats: featuresOf(labels, pose), pose,
     state: "queued", step: 0, rstage: "idle", rstep: 0,
   };
@@ -118,7 +118,7 @@ export class FeedStore {
   items: FeedItem[] = [];
   version = 0;
   private subs = new Set<() => void>();
-  constructor(readonly vocab: Vocab, readonly feedSeed: number, readonly theme: ThemeId, readonly flavor: FeedFlavor = "plain") {}
+  constructor(readonly vocab: Vocab, readonly feedSeed: number, readonly theme: ThemeId, readonly flavor: FeedFlavor = "mask") {}
 
   subscribe = (cb: () => void) => { this.subs.add(cb); return () => { this.subs.delete(cb); }; };
   snapshot = () => this.version;

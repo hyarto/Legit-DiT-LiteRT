@@ -2,7 +2,7 @@ import { TastePanel } from "./Taste";
 import { POSE_EVERY, POSE_WINDOW } from "../lib/posestream";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { cachedNames, clearWeightCache, deleteWeight, loadWeights, type Manifest } from "../lib/assets";
-import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
+import { DECODER_FILES, DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
 import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { MASK_H, MASK_W, POSE_NAMES, legMask, maskToImageData } from "../lib/legrig";
 import { ensureRuntime, webgpuUsable, type BackendChoice } from "../lib/pipeline";
@@ -206,16 +206,15 @@ export function FeedInferenceSection({ manifest, maskReady, studioPrecision, cho
 }
 
 /**
- * Settings → Endless feed.  Two independent choices:
- *   model     – which cfg4 student generates the cards: Original, or the Feather Mix V2 mask-refine model
- *   guidance  – attributes only, or a cached leg-pose silhouette per card (needs the mask-refine model)
+ * Settings → Endless feed.  The feed always runs the Feather Mix V2 mask-refine students (the old text-only models are retired), so
+ * the model row is informational; the one choice is the guidance – a cached leg-pose silhouette per card (default) or attributes only.
  */
 export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifest | null; maskReady: boolean }) {
   const fs = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
   const inRelease = !!manifest?.files[FEED_MASK_DIT_FILE];
   const available = inRelease && maskReady;
   const flavor = resolveFlavor(fs, available);
-  const refine = flavor !== "plain", guided = flavor === "mask";
+  const guided = flavor === "mask";
   const mb = (f: string) => (manifest?.files[f] ? fmtMb(manifest.files[f].bytes) : undefined);
   return (
     <section>
@@ -223,18 +222,16 @@ export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifes
 
       <h4 className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Feed model</h4>
       <div className="grid gap-2">
-        <Choice sel={!refine} title="Original cfg4" badge={mb(FEED_DIT_FILE)} onClick={() => setFeedSettings({ model: "original" })}
-          desc="The classic feed student with the original attribute vocabulary" />
-        <Choice sel={refine} disabled={!available} title="Mask-refine cfg4 (Feather Mix V2)" badge={mb(FEED_MASK_DIT_FILE)} onClick={() => setFeedSettings({ model: "maskrefine" })}
+        <Choice sel title="Mask-refine cfg4 (Feather Mix V2)" badge={mb(FEED_MASK_DIT_FILE)} onClick={() => undefined}
           desc="Use the mask model as the feed model – works without any silhouette (it is simply told there is no mask) and with the larger mask-refine vocabulary. Its 8-step refine uses mask-refine cfg8" />
       </div>
 
       <h4 className="mb-1.5 mt-3 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Guidance</h4>
       <div className="grid gap-2">
         <Choice sel={!guided} title="Attributes only" onClick={() => setFeedSettings({ mask: false })}
-          desc={refine ? "Random attributes, no silhouette – the mask-refine model draws the legs on its own" : "Random attributes, no silhouette"} />
-        <Choice sel={guided} disabled={!available} title="Silhouette-guided" onClick={() => setFeedSettings({ mask: true })}
-          desc="Every card gets a leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment. The poses evolve as you scroll down: new ones keep joining, old ones retire. Needs (and switches to) the mask-refine model" />
+          desc="Random attributes, no silhouette – the mask-refine model draws the legs on its own" />
+        <Choice sel={guided} title="Silhouette-guided" onClick={() => setFeedSettings({ mask: true })}
+          desc="Every card gets a leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment. The poses evolve as you scroll down: new ones keep joining, old ones retire. Uses the mask-refine model" />
       </div>
 
       {!available && <p className="mt-2 text-[11px] text-amber-300/90">{inRelease ? "Loading the mask-refine vocabulary…" : "This release has no mask-refine feed model."}</p>}
@@ -244,7 +241,7 @@ export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifes
           <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-6">{POSE_NAMES.map((p) => <PoseThumb key={p} pose={p} />)}</div>
         </details>
       )}
-      <p className="mt-2 text-[11px] text-zinc-500">Also switchable with the 🧬 / 🦵 buttons on the feed bar, or <code>?feedmodel=maskrefine</code>, <code>?mask=1</code> / <code>?mask=0</code> in the URL. Switching starts a fresh batch; the models you already saved stay saved.</p>
+      <p className="mt-2 text-[11px] text-zinc-500">Also switchable with the 🦵 button on the feed bar, or <code>?mask=1</code> / <code>?mask=0</code> in the URL. Switching starts a fresh batch; the models you already saved stay saved.</p>
 
       <h4 className="mb-1.5 mt-4 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Scrolling</h4>
       <div className="grid gap-2">
@@ -337,15 +334,11 @@ export function SourceSettings() {
 
 // ------------------------------------------------------------------ app & offline
 const MODEL_ROWS: { file: string; title: string; note: string }[] = [
-  { file: FEED_DIT_FILE, title: "Feed model (cfg4)", note: "endless feed + its 8-step refine" },
-  { file: FEED_MASK_DIT_FILE, title: "Feed model · Mask-refine cfg4", note: "mask-guided endless feed (Feather Mix V2)" },
-  { file: batchName(FEED_DIT_FILE, 2), title: "Feed model ×2 batch", note: "optional – 2 cards per GPU call (Feed inference)" },
-  { file: batchName(FEED_DIT_FILE, 4), title: "Feed model ×4 batch", note: "optional – 4 cards per GPU call (Feed inference)" },
-  { file: batchName(FEED_MASK_DIT_FILE, 2), title: "Feed model · Mask-refine ×2 batch", note: "optional" },
-  { file: batchName(FEED_MASK_DIT_FILE, 4), title: "Feed model · Mask-refine ×4 batch", note: "optional" },
+  { file: FEED_MASK_DIT_FILE, title: "Feed model · Mask-refine cfg4", note: "endless feed + its 8-step refine (Feather Mix V2)" },
+  { file: batchName(FEED_MASK_DIT_FILE, 2), title: "Feed model ×2 batch", note: "optional – 2 cards per GPU call (Feed inference)" },
+  { file: batchName(FEED_MASK_DIT_FILE, 4), title: "Feed model ×4 batch", note: "optional – 4 cards per GPU call (Feed inference)" },
   { file: DECODER_FILES.taef2, title: "TAEF2 decoder", note: "tiny latent → image decoder (feed + Studio)" },
-  { file: DIT_FILE.original, title: "Studio · Original cfg8", note: "best 8-step quality" },
-  { file: DIT_FILE.maskrefine, title: "Studio · Mask-refine cfg8", note: "pose-silhouette guidance" },
+  { file: DIT_FILE.maskrefine, title: "Studio · Mask-refine cfg8", note: "best 8-step quality, optional pose silhouette" },
   { file: DECODER_FILES.vae, title: "FLUX.2 VAE decoder", note: "sharpest decoder (Studio)" },
 ];
 const fmtMb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
@@ -434,7 +427,7 @@ export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
     void refresh();
   };
 
-  const essentials = [FEED_DIT_FILE, DECODER_FILES.taef2].filter((f) => manifest?.files[f]);
+  const essentials = [FEED_MASK_DIT_FILE, DECODER_FILES.taef2].filter((f) => manifest?.files[f]);
   const essentialsMissing = essentials.filter((f) => !saved.has(f));
   const essentialsBytes = essentialsMissing.reduce((a, f) => a + (manifest?.files[f]?.bytes ?? 0), 0);
   const pct = (f: string) => { const p = prog[f]; return p && p.total ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0; };

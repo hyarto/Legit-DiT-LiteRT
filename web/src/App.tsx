@@ -3,7 +3,7 @@ import { Feed } from "./components/Feed";
 import type { FeedItem } from "./lib/feed";
 import { clearWeightCache, fetchJson, getCachedJson, type Manifest, type Progress } from "./lib/assets";
 import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
-import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, DIT_FILE, type DecoderKind, type Variant } from "./lib/config";
+import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, DIT_FILE, MASK_ATTRIBUTES_FILE, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 import { FeedInferenceSection, FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
@@ -16,14 +16,13 @@ const mb = (n: number) => (n / 1e6).toFixed(0);
 export default function App() {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [vocab, setVocab] = useState<Vocab | null>(null);
-  /** the mask-refine students' own vocabulary (Feather Mix V2); null while loading / when the release has none */
-  const [maskVocab, setMaskVocab] = useState<Vocab | null>(null);
   const [bootErr, setBootErr] = useState<string | null>(null);
   const [gpu, setGpu] = useState<{ ok: boolean; reason?: string; f16?: boolean; adapter?: string } | null>(null);
 
   const [mode, setMode] = useState<"studio" | "feed">(() => (location.hash === "#feed" ? "feed" : "studio"));
   const [feedSeen, setFeedSeen] = useState(() => location.hash === "#feed");
-  const [variant, setVariant] = useState<Variant>("original");
+  /** the only generation model: Feather Mix V2 mask-refine (the old text-only students are retired) */
+  const variant: Variant = "maskrefine";
   const [decoder, setDecoder] = useState<DecoderKind>(DEFAULT_DECODER);
   // ?backend=wasm|webgpu  ?precision=fp32|fp16  ?lowmem=1  – handy for support / testing
   const qp = useMemo(() => new URLSearchParams(location.search), []);
@@ -58,20 +57,17 @@ export default function App() {
         const p = new Pipeline(m, v); p.log = log; pipe.current = p;
         setManifest(m); setVocab(v);
         setLabels((l) => sanitize(v, l));
-        // the mask-refine students ship their own vocabulary; load it next to the main one (feed mask mode + Studio mask-refine)
-        const mf = m.dit_variants?.maskrefine?.attributes ?? m.files[DIT_FILE.maskrefine]?.attributes;
-        if (mf) fetchJson<Vocab>(mf).then((mv) => { p.maskVocab = mv; setMaskVocab(mv); }).catch((e) => log(`mask-refine vocabulary unavailable: ${e instanceof Error ? e.message : e}`));
       };
       // Installed / returning visitors: the last good manifest is kept on the device.  If the network has not answered after
       // 3 s (blocked host, flaky link) start from that copy; the network attempt carries on and refreshes the copy for next time.
       const fallback = (async () => {
         await new Promise((r) => setTimeout(r, getPwa().online ? 3000 : 0));
-        const [m, v] = await Promise.all([getCachedJson<Manifest>("manifest.json"), getCachedJson<Vocab>("attributes.json")]);
+        const [m, v] = await Promise.all([getCachedJson<Manifest>("manifest.json"), getCachedJson<Vocab>(MASK_ATTRIBUTES_FILE)]);
         if (m && v && !started) { log("network is slow – starting from the manifest saved on this device"); start(m, v); }
       })();
       try {
         if (getSettings().mode !== "ghproxy") await probeAssetBase(); // ghproxy mode does not need the edge function
-        const [m, v] = await Promise.all([fetchJson<Manifest>("manifest.json"), fetchJson<Vocab>("attributes.json")]);
+        const [m, v] = await Promise.all([fetchJson<Manifest>("manifest.json"), fetchJson<Vocab>(MASK_ATTRIBUTES_FILE)]);
         start(m, v);
       } catch (e) {
         await fallback;
@@ -122,16 +118,11 @@ export default function App() {
 
   // debug / test hook
   useEffect(() => {
-    (window as any).__legit = { generate, pipe: () => pipe.current, setLabels, setVariant, setChoice, setDecoder, setPrecision, setLowMemory, logs: () => logs };
+    (window as any).__legit = { generate, pipe: () => pipe.current, setLabels, setChoice, setDecoder, setPrecision, setLowMemory, logs: () => logs };
   });
 
-  /** the vocabulary the Studio's attribute controls use: the mask-refine students have their own */
-  const studioVocab = variant === "maskrefine" && maskVocab ? maskVocab : vocab;
-  const changeVariant = useCallback((v: Variant) => {
-    setVariant(v);
-    const target = v === "maskrefine" && maskVocab ? maskVocab : vocab;
-    if (target) setLabels((l) => sanitize(target, l));
-  }, [maskVocab, vocab]);
+  /** the vocabulary the Studio's attribute controls use (the mask-refine students') */
+  const studioVocab = vocab;
 
   const setField = (g: "global" | "local", f: string, val: string) =>
     setLabels((l) => { const n = { ...l[g] }; if (val) n[f] = val; else delete n[f]; return { ...l, [g]: n }; });
@@ -153,14 +144,12 @@ export default function App() {
   }, []);
 
   const openInStudio = useCallback((it: FeedItem) => {
-    // a card made by the mask-refine model goes back as mask-refine (its attributes are in that vocabulary), with its pose
-    // silhouette if it had one; a plain one as the original student
-    const asRefine = it.variant === "maskrefine" && !!maskVocab;
-    setLabels(it.labels); setSeed(it.seed); setVariant(asRefine ? "maskrefine" : "original");
-    if (asRefine && it.mask) setTimeout(() => maskRef.current?.load(it.mask!), 0);
+    // a card goes back to the Studio with its attributes and, if it had one, its pose silhouette
+    setLabels(it.labels); setSeed(it.seed);
+    if (it.mask) setTimeout(() => maskRef.current?.load(it.mask!), 0);
     switchMode("studio");
     window.scrollTo(0, 0);
-  }, [switchMode, maskVocab]);
+  }, [switchMode]);
 
   const localFields = useMemo(() => (studioVocab ? sortedFields(studioVocab, "local") : []), [studioVocab]);
   const groups = useMemo(() => {
@@ -204,8 +193,8 @@ export default function App() {
       {settingsOpen && (
         <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
           <div className="space-y-5">
-            <FeedSettingsSection manifest={manifest} maskReady={!!maskVocab} />
-            <FeedInferenceSection manifest={manifest} maskReady={!!maskVocab} studioPrecision={precision} choice={choice} lowMemory={lowMemory} />
+            <FeedSettingsSection manifest={manifest} maskReady={!!vocab} />
+            <FeedInferenceSection manifest={manifest} maskReady={!!vocab} studioPrecision={precision} choice={choice} lowMemory={lowMemory} />
             <OfflineSettings manifest={manifest} />
             <SourceSettings />
             <div className="flex gap-2 text-sm">
@@ -229,7 +218,7 @@ export default function App() {
       )}
 
       {feedSeen && manifest && vocab && pipe.current && (
-        <Feed manifest={manifest} vocab={vocab} maskVocab={maskVocab} pipe={pipe.current} active={mode === "feed"} choice={choice} precision={precision}
+        <Feed manifest={manifest} vocab={vocab} pipe={pipe.current} active={mode === "feed"} choice={choice} precision={precision}
           lowMemory={lowMemory} log={log} onStudio={openInStudio} />
       )}
       {mode === "feed" && !manifest && !bootErr && <p className="mt-10 text-center text-sm text-zinc-500">Loading manifest…</p>}
@@ -248,14 +237,10 @@ export default function App() {
           <div className="card grid gap-4 sm:grid-cols-2">
             <div>
               <span className="label">Model</span>
-              <div className="flex gap-2">
-                {(["original", "maskrefine"] as Variant[]).map((v) => (
-                  <button key={v} onClick={() => changeVariant(v)} className={`chip flex-1 py-2 text-sm ${variant === v ? "chip-on" : ""}`}>
-                    {v === "original" ? "Original CFG 8" : "Mask-refine CFG 8"}
-                  </button>
-                ))}
+              <div className="chip chip-on w-full py-2 text-center text-sm">
+                Mask-refine CFG 8 (Feather Mix V2){manifest?.files[DIT_FILE.maskrefine] ? ` · ${mb(manifest.files[DIT_FILE.maskrefine].bytes)} MB` : ""}
               </div>
-              <p className="mt-1.5 text-xs text-zinc-500">{variant === "maskrefine" ? "Optionally guided by a pose silhouette (draw on the right)." : "Text-attribute conditioned; no pose mask."}</p>
+              <p className="mt-1.5 text-xs text-zinc-500">Works with or without a pose silhouette – draw one on the right, or leave it empty and the model draws the legs on its own.</p>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">

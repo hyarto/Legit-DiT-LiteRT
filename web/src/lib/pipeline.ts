@@ -135,17 +135,12 @@ export class Pipeline {
   precision: "fp16" | "fp32" = "fp16";
   log: (msg: string) => void = () => {};
 
-  /** vocabulary of the mask-refine students (`attributes-maskrefine.json`); null = this release has none → they share `vocab` */
-  maskVocab: Vocab | null = null;
+  /** `vocab` is the mask-refine students' vocabulary (`attributes-maskrefine.json`) – the only generation models */
+  constructor(public manifest: Manifest, public vocab: Vocab) {}
 
-  constructor(public manifest: Manifest, public vocab: Vocab, maskVocab: Vocab | null = null) { this.maskVocab = maskVocab; }
-
-  /** I/O spec + vocabulary of a Studio variant (the mask-refine students have their own one-hot sizes). */
-  specFor(variant: Variant) {
-    const mask = variant === "maskrefine" && !!this.maskVocab;
-    if (variant === "maskrefine" && !mask && this.manifest.dit_variants?.maskrefine?.attributes)
-      throw new Error("The mask-refine vocabulary (attributes-maskrefine.json) has not been loaded – check the connection / download source and retry.");
-    return { io: mask ? ditIo(this.manifest, "maskrefine") : this.manifest.dit, vocab: mask ? this.maskVocab! : this.vocab };
+  /** I/O spec + vocabulary of a Studio variant (the mask-refine students' one-hot sizes). */
+  specFor(_variant: Variant) {
+    return { io: ditIo(this.manifest, "maskrefine"), vocab: this.vocab };
   }
 
   async compile(bytes: Uint8Array, choice: BackendChoice, label: string, batch = 1): Promise<Loaded> {

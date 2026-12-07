@@ -1,6 +1,6 @@
 // End-to-end browser test (headless Chromium via playwright-core).
 //
-//   node scripts/browser-test.mjs [--url http://localhost:4173] [--backend webgpu|wasm] [--variant original|maskrefine]
+//   node scripts/browser-test.mjs [--url http://localhost:4173] [--backend webgpu|wasm] [--variant maskrefine]
 //                                 [--decoder taef2|vae] [--latent-file l.f32 --ref-file ref.f32  (with --decoder-only)]
 //                                 [--precision fp32|fp16] [--out out.png] [--seed 42] [--mask] [--chrome /path/to/chrome]
 //
@@ -21,7 +21,7 @@ const arg = (k, d) => {
 };
 const url = arg("url", "http://localhost:4173");
 const backend = arg("backend", "webgpu");
-const variant = arg("variant", "original");
+const variant = arg("variant", "maskrefine");
 const precision = arg("precision", "fp32");
 const seed = +arg("seed", 42);
 const out = arg("out", `out-${variant}-${backend}-${precision}.png`);

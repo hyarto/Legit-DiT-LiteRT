@@ -90,8 +90,8 @@ export class FeedEngine {
     private store: FeedStore,
     private choice: BackendChoice,
     hqKind: HqKind,
-    /** `plain` = original students, no mask;  `mask` = Feather Mix V2 students guided by each card's pose silhouette */
-    readonly flavor: FeedFlavor = "plain",
+    /** `refine` = mask-refine students told there is no silhouette;  `mask` = guided by each card's pose silhouette */
+    readonly flavor: FeedFlavor = "mask",
     /** `batch` > 1 runs the `-b<N>` student: N cards advance per GPU call (falls back to 1 when the release has no such file) */
     opts: { batch?: number } = {},
   ) {

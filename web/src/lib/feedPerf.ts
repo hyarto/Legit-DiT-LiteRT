@@ -157,7 +157,7 @@ export interface BatchChoice {
   est: Record<number, number>;
 }
 
-export const benchKey = (adapter: string, precision: string, flavor: FeedFlavor) => `${adapter || "?"}|${precision}|${flavor === "plain" ? "original" : "maskrefine"}`;
+export const benchKey = (adapter: string, precision: string, _flavor?: FeedFlavor) => `${adapter || "?"}|${precision}|maskrefine`;
 
 /** The batch size the feed will use: the user's choice (or the benchmark's), clamped to what the release ships and what the memory budget fits. */
 export function chooseBatch(p: FeedPerf, m: Manifest | null, flavor: FeedFlavor, precision: "fp16" | "fp32", hq: HqKind, adapter: string, backend: string): BatchChoice {

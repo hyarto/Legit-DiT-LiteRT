@@ -174,7 +174,9 @@ pytest tests -q
 `web/` 是一个纯前端 demo(Vite + React + Tailwind + [LiteRT.js](https://ai.google.dev/edge/litert/web)),在浏览器里完整跑 8 步采样 + VAE 解码,**有 WebGPU 就用 WebGPU**,否则自动退到 Wasm(CPU)。
 权重不进仓库,运行时从本仓库的 GitHub pre-release(`v0.1.0-pre`)拉取,并按 `manifest.json` 里的 sha256 校验、写入 Cache Storage(同一份权重只下载一次;替换 release 里的权重后 sha 变化,会自动重新下载)。
 
-* 两个 variant(original / mask-refine,后者可在画布上画姿态剪影),全部属性下拉框,seed,历史,PNG 下载
+> **默认配置(淘汰旧的无 mask 生成模型)**:mask-refine(Feather Mix V2)训练更多、效果更好,因此 demo 只加载 mask-refine 学生模型:Feed 用 `legit-dit-maskrefine-cfg4`,Studio / 点开卡片的 8 步精修用 `legit-dit-maskrefine-cfg8`,词表为 `attributes-maskrefine.json`。Feed 默认 **Silhouette-guided**(每张卡带腿部剪影),可在 Settings 里切到 “Attributes only”(告诉模型没有 mask,由它自己画腿)。旧的 `original` 学生(`legit-dit-original-*`)不再被前端加载(文件仍留在 release 里,转换脚本也仍支持);保存在浏览器里的旧偏好(`legit.feed.v1`)不再沿用,所有人从新默认开始。
+
+* Studio 只有 mask-refine CFG 8(可在画布上画姿态剪影,留空 = 无 mask),全部属性下拉框,seed,历史,PNG 下载
 * **解码器可选**:默认 **TAEF2 蒸馏版**(5.7 MB,几乎瞬时),界面里一键切回 FLUX.2 VAE(200 MB,更锐利);release 里没有 TAEF2 文件时自动退回 VAE。TAEF2 很小,低内存模式下也和 DiT 同时驻留
 * 低内存模式(默认在 `deviceMemory < 8` 时开启):同一时刻只驻留一个模型
 * GPU 精度 fp16 / fp32;fp16 产生 NaN 时提示并切到 fp32

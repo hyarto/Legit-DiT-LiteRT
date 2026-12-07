@@ -45,7 +45,7 @@ export async function probeAssetBase(): Promise<string> {
   };
   if (typeof navigator !== "undefined" && navigator.onLine === false) { ASSET_BASE_OK = false; return ASSET_BASE; }
   for (const b of BASE_CANDIDATES)
-    if ((await ok(b, "manifest.json", false)) && (await ok(b, "legit-dit-original-cfg4.tflite", true))) { ASSET_BASE = b; ASSET_BASE_OK = true; return b; }
+    if ((await ok(b, "manifest.json", false)) && (await ok(b, FEED_MASK_DIT_FILE, true))) { ASSET_BASE = b; ASSET_BASE_OK = true; return b; }
   for (const b of BASE_CANDIDATES)
     if (await ok(b, "manifest.json", false)) { ASSET_BASE = b; ASSET_BASE_OK = true; return b; }
   ASSET_BASE_OK = false;
@@ -66,9 +66,13 @@ export const WASM_CDN = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/
 export const RELEASE_PAGE = "https://github.com/hyarto/Legit-DiT-LiteRT/releases";
 export const REPO_URL = "https://github.com/hyarto/Legit-DiT-LiteRT";
 
-export type Variant = "original" | "maskrefine";
+/**
+ * The mask-refine students (Feather Mix V2) are the only generation models: they are trained longer, draw better legs and work
+ * with or without a silhouette (without one they are simply told `pose_present = 0`).  The old text-only "original" students are
+ * retired from the app (their files may still sit in the release, but nothing here loads them any more).
+ */
+export type Variant = "maskrefine";
 export const DIT_FILE: Record<Variant, string> = {
-  original: "legit-dit-original-cfg8.tflite",
   maskrefine: "legit-dit-maskrefine-cfg8.tflite",
 };
 
@@ -81,36 +85,29 @@ export const DECODER_FILES: Record<DecoderKind, string> = {
 export const DECODER_LABEL: Record<DecoderKind, string> = { taef2: "TAEF2-distill (tiny, fast)", vae: "FLUX.2 VAE (best quality)" };
 export const DEFAULT_DECODER: DecoderKind = "taef2";
 
-// ------------------------------------------------------------------ endless feed
-/** 4-step distilled student (cfg4): cheap previews for the feed. */
-export const FEED_DIT_FILE = "legit-dit-original-cfg4.tflite";
+// ------------------------------------------------------------------ endless feed (Feather Mix V2 mask-refine students)
+/** 4-step distilled mask-refine student (cfg4): cheap previews for the feed. */
+export const FEED_MASK_DIT_FILE = "legit-dit-maskrefine-cfg4.tflite";
+/** the mask-refine students' attribute vocabulary (larger than the retired original one) */
+export const MASK_ATTRIBUTES_FILE = "attributes-maskrefine.json";
 export const FEED_STEPS = 4;
 /** 8-step refinement when an image is opened: the cfg8 student (best), or cfg4 run for 8 steps (shares the feed weights). */
 export type HqKind = "cfg8" | "cfg4";
 export const HQ_STEPS = 8;
-export const HQ_FILES: Record<HqKind, string> = { cfg8: DIT_FILE.original, cfg4: FEED_DIT_FILE };
+export const HQ_FILES: Record<HqKind, string> = { cfg8: DIT_FILE.maskrefine, cfg4: FEED_MASK_DIT_FILE };
 
-// ------------------------------------------------------------------ mask-guided feed (Feather Mix V2 students)
 /**
- * The feed has three flavours (model × guidance):
- *   `plain`  original students, random attributes (the classic feed)
- *   `refine` the Feather Mix V2 mask-refine students *without* a silhouette (`pose_present = 0`): random attributes
- *            drawn from the mask-refine vocabulary – the mask model used as a plain endless-feed model
- *   `mask`   the same mask-refine students, every card guided by a pre-rendered leg-pose silhouette (src/lib/legrig.ts)
- * The mask-refine students have their own, larger attribute vocabulary (`attributes-maskrefine.json`, per-variant I/O spec
- * in `manifest.dit_variants`).
+ * The feed has two guidance flavours, both on the mask-refine students:
+ *   `refine` random attributes, no silhouette (`pose_present = 0`) – the mask model draws the legs on its own
+ *   `mask`   every card guided by a pre-rendered leg-pose silhouette (src/lib/legrig.ts) – the default
  */
-export type FeedFlavor = "plain" | "refine" | "mask";
-/** which student family a flavour runs */
-export const flavorModel = (f: FeedFlavor): Variant => (f === "plain" ? "original" : "maskrefine");
+export type FeedFlavor = "refine" | "mask";
 /** does every card carry a pose silhouette? */
 export const flavorMasked = (f: FeedFlavor) => f === "mask";
-export const FEED_MASK_DIT_FILE = "legit-dit-maskrefine-cfg4.tflite";
-export const MASK_ATTRIBUTES_FILE = "attributes-maskrefine.json";
-export const feedFile = (f: FeedFlavor) => (flavorModel(f) === "maskrefine" ? FEED_MASK_DIT_FILE : FEED_DIT_FILE);
-export const hqFile = (f: FeedFlavor, k: HqKind) => (flavorModel(f) === "maskrefine" ? (k === "cfg8" ? DIT_FILE.maskrefine : FEED_MASK_DIT_FILE) : HQ_FILES[k]);
+export const feedFile = (_f?: FeedFlavor) => FEED_MASK_DIT_FILE;
+export const hqFile = (_f: FeedFlavor | undefined, k: HqKind) => HQ_FILES[k];
 /** `dit_variants` key of the feed's 4-step model (its one-hot sizes / vocabulary) */
-export const feedVariantKey = (f: FeedFlavor) => (flavorModel(f) === "maskrefine" ? "maskrefine-cfg4" : "original-cfg4");
+export const feedVariantKey = (_f?: FeedFlavor) => "maskrefine-cfg4";
 
 /** `-b<N>` file of a model that is also shipped with a static batch size N (same weights, N independent samples per call; N=1 = the file itself). */
 export const batchName = (file: string, b: number) => (b > 1 ? file.replace(/\.tflite$/, `-b${b}.tflite`) : file);
