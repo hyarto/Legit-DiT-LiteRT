@@ -37,6 +37,7 @@ const COLOR_SYNONYM: Record<string, string> = {
   silver: "gray", cocoa: "brown", chocolate: "brown", coffee: "brown", mocha: "brown", ochre: "orange", rust: "orange", mustard: "orange", teal: "green", olive: "green",
   forest: "green", mint: "green", sage: "green", maroon: "burgundy", wine: "burgundy", cherry: "red", scarlet: "red", lavender: "purple", lilac: "purple",
   indigo: "navy", rose: "pink", blush: "pink", fuchsia: "pink",
+  oat: "beige", graphite: "gray", powder: "blue", dusty: "pink", mauve: "purple", plum: "purple", peach: "orange", coral: "orange", lemon: "yellow", gold: "yellow",
 };
 
 function colorOf(desc: string, v: Vocab): string | undefined {
@@ -67,7 +68,8 @@ export function outfitOf(desc: string, v: Vocab): string {
 function styleOf(desc: string, v: Vocab, rnd: Rnd): string {
   const d = desc.toLowerCase();
   const table: [RegExp, string][] = [
-    [/lolita/, "lolita"], [/preppy|tennis|pleated/, "preppy"], [/evening|velvet|satin/, "evening"], [/hiking|trail|cargo/, "trail"],
+    // Willow/Aspen vocabulary: three "sweet" styles (scalloped / gathered hems, lolita, ...)
+    [/scallop.*pleat|pleat.*scallop/, "sweet_preppy"], [/scallop|gathered|eyelet|bell/, "sweet"], [/lolita/, "lolita"], [/preppy|tennis|pleated/, "preppy"], [/evening|velvet|satin/, "evening"], [/hiking|trail|cargo/, "trail"],
     [/running|track|parachute|athletic/, "sport"], [/moto|biker|leather/, "moto"], [/ballet|tulle/, "balletcore"], [/office|tailored|pencil|pinstripe/, "office"],
     [/mod|vintage|retro|corduroy|tweed/, "retro"], [/denim|jean|street/, "street"], [/cottage|gingham|floral|prairie/, "cottage"],
   ];
@@ -102,7 +104,8 @@ export function randomMaskLabels(v: Vocab, rnd: Rnd): Labels {
   set("garment_material", words.find((w) => has(v, "local", "garment_material", w)));
   if (/semigloss|semi-gloss/.test(desc)) set("garment_gloss", "semi_gloss"); else if (/matte/.test(desc)) set("garment_gloss", "matte");
   else if (/soft-sheen/.test(desc)) set("garment_gloss", "satin"); else if (/glossy|patent/.test(desc)) set("garment_gloss", "glossy");
-  if (/floral/.test(desc)) set("garment_pattern", "floral"); else if (/plaid|tartan|gingham|check/.test(desc)) set("garment_pattern", "plaid");
+  if (/floral/.test(desc)) set("garment_pattern", "floral"); else if (/plaid|tartan|gingham|check|houndstooth/.test(desc)) set("garment_pattern", "plaid");
+  else if (/stripe/.test(desc)) set("garment_pattern", "stripe");
 
   // hosiery
   if (rnd() < 0.7) {

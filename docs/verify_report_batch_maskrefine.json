@@ -1,0 +1,67 @@
+{
+ "single": {
+  "file": "legit-dit-maskrefine-cfg4.tflite",
+  "cpu": {
+   "batch": 1,
+   "ms_per_call": 109.73770200001809,
+   "ms_per_sample": 109.73770200001809
+  },
+  "memory": {
+   "peak": 10569492,
+   "biggest_tensor": 2654208,
+   "ops": 1033
+  }
+ },
+ "batched": [
+  {
+   "file": "legit-dit-maskrefine-cfg4-b2.tflite",
+   "parity": {
+    "batch": 2,
+    "max_abs_per_slot": [
+     0.0,
+     0.0
+    ],
+    "max_abs": 0.0,
+    "ref_absmean": 0.8004044890403748,
+    "swap_independence_max_abs": 0.0
+   },
+   "cpu": {
+    "batch": 2,
+    "ms_per_call": 189.55854500001124,
+    "ms_per_sample": 94.77927250000562,
+    "speedup_vs_b1": 1.1578238480360945
+   },
+   "memory": {
+    "peak": 21138984,
+    "biggest_tensor": 5308416,
+    "ops": 1041
+   }
+  },
+  {
+   "file": "legit-dit-maskrefine-cfg4-b4.tflite",
+   "parity": {
+    "batch": 4,
+    "max_abs_per_slot": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max_abs": 0.0,
+    "ref_absmean": 0.7738001197576523,
+    "swap_independence_max_abs": 0.0
+   },
+   "cpu": {
+    "batch": 4,
+    "ms_per_call": 379.5901739999863,
+    "ms_per_sample": 94.89754349999657,
+    "speedup_vs_b1": 1.1563808498375099
+   },
+   "memory": {
+    "peak": 42277968,
+    "biggest_tensor": 10616832,
+    "ops": 1041
+   }
+  }
+ ]
+}

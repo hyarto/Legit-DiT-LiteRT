@@ -24,6 +24,8 @@ const ALLOWED = new Set([
   "legit-dit-maskrefine-cfg4.tflite", // Feather Mix V2 4-step student (endless feed, mask-guided mode)
   "attributes-maskrefine.json", // the mask-refine students' own (expanded) attribute vocabulary
   "verify_report_maskrefine.json",
+  "verify_report_maskrefine-cfg4.json",
+  "verify_report_batch_maskrefine.json",
   "legit-dit-original-cfg4.tflite", // 4-step distilled student (endless feed)
   "realesr-general-x4v3-t128-fp16.tflite", // Real-ESRGAN x4v3 super-resolution (viewer)
   "verify_report_original-cfg4.json",

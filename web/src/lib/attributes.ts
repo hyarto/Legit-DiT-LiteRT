@@ -14,6 +14,9 @@ export function onehot(v: Vocab, g: "global" | "local", labels: Record<string, s
     const val = labels[f];
     const id = val ? v[g][f].indexOf(val) + 1 : 0;
     if (val && id === 0) throw new Error(`Unknown value ${g}.${f}=${val}`);
+    // the vocabulary and the model must come from the same release: a vocabulary that is larger than the model's table
+    // would silently light the wrong slot (or none) - fail loudly instead
+    if (id >= pad) throw new Error(`Vocabulary does not match the model: ${g}.${f} has ${v[g][f].length} values but the model's table holds ${pad - 1}. Reload the page to fetch the matching vocabulary.`);
     out[i * pad + id] = 1;
   });
   return out;
