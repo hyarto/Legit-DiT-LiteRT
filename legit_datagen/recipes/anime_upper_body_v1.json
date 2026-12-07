@@ -1,0 +1,266 @@
+{
+  "name": "anime_upper_body",
+  "version": 1,
+  "description": "Anime girl, upper body, flat neutral-gray studio backdrop. Same image / mask geometry as the Legit-DiT leg models (192x288 image, 96x144 mask, 8x VAE -> 36x24x32 latent).",
+  "image": {"width": 192, "height": 288, "mask_width": 96, "mask_height": 144, "gen_width": 768, "gen_height": 1152},
+  "background": {
+    "name": "neutral_gray",
+    "rgb": [128, 128, 128],
+    "prompt": "Plain, flat, solid neutral gray studio background (RGB 128, 128, 128) with no gradient, no vignette, no floor, no shadows, no props"
+  },
+  "qa": {
+    "bg_level": [70, 190],
+    "bg_max_chroma": 14,
+    "bg_max_std": 14,
+    "min_border_neutral": 0.33,
+    "top_row_neutral": 0.9,
+    "fg_area": [0.2, 0.84],
+    "head_clearance_rows": 3,
+    "head_clearance_max": 0.04,
+    "mask_vs_source_iou": 0.85
+  },
+  "groups": {
+    "global": ["art_style", "body_build", "expression", "outfit_type", "view"],
+    "local": ["accessory_color", "eye_color", "eye_shape", "hair_accessory", "hair_color", "hair_style", "outfit_color", "skin_tone"]
+  },
+  "order": ["outfit_type", "hair_accessory", "hair_style", "accessory_color", "hair_color", "outfit_color", "art_style", "body_build", "expression", "view", "eye_color", "eye_shape", "skin_tone"],
+  "prompt": {
+    "parts": [
+      "{art_style}",
+      "Upper-body portrait of an anime girl, {view}, {body_build}",
+      "{expression}",
+      "{hair_style}",
+      "{hair_accessory}",
+      "{eye_shape}",
+      "{skin_tone}",
+      "She is wearing {outfit_type}",
+      "Fully clothed, safe for work",
+      "Shot from the head down to the waist, centered, the head near the top of the frame with a little empty space above it, both shoulders visible",
+      "{background}",
+      "No text, no watermark, no frame"
+    ]
+  },
+  "fields": {
+    "art_style": {
+      "values": {
+        "modern_digital": {"weight": 3, "prompt": "Modern digital anime illustration with clean lineart and soft cel shading"},
+        "cel_shaded": {"weight": 2, "prompt": "Classic cel-shaded anime still with crisp outlines and flat color fills"},
+        "retro_90s": {"weight": 1.5, "prompt": "Retro 1990s anime screenshot style with slightly muted colors and thin lineart"},
+        "soft_pastel": {"weight": 1.5, "prompt": "Soft pastel anime illustration with delicate lineart and gentle gradients"},
+        "watercolor": {"weight": 1, "prompt": "Watercolor-style anime illustration with soft washed colors and light ink outlines"},
+        "painterly": {"weight": 1.5, "prompt": "Painterly semi-realistic anime illustration with rich shading and detailed rendering"},
+        "flat_vector": {"weight": 1, "prompt": "Flat vector anime artwork with minimal shading and bold simple shapes"},
+        "manga_ink": {"weight": 1, "prompt": "Colored manga-style illustration with bold ink linework and fine hatching"},
+        "moe_glossy": {"weight": 1.5, "prompt": "Moe-style anime illustration with big glossy eyes and soft highlights"},
+        "sketch_lineart": {"weight": 0.7, "prompt": "Loosely colored anime sketch with visible pencil lines"}
+      }
+    },
+    "body_build": {
+      "values": {
+        "petite": {"weight": 1, "prompt": "a petite, small-framed build"},
+        "slim": {"weight": 2, "prompt": "a slim build with narrow shoulders"},
+        "average": {"weight": 2.5, "prompt": "an average build"},
+        "athletic": {"weight": 1, "prompt": "a fit, athletic build with defined shoulders"},
+        "soft_rounded": {"weight": 1, "prompt": "a soft, rounded build"},
+        "tall_slender": {"weight": 1, "prompt": "a tall, slender build with a long neck"}
+      }
+    },
+    "expression": {
+      "values": {
+        "neutral": {"weight": 2, "prompt": "She has a calm neutral expression with her mouth closed"},
+        "gentle_smile": {"weight": 3, "prompt": "She has a gentle closed-mouth smile"},
+        "big_smile": {"weight": 2, "prompt": "She has a bright, open-mouthed smile"},
+        "laughing": {"weight": 1, "prompt": "She is laughing happily with her eyes squeezed shut"},
+        "shy_blush": {"weight": 1.5, "prompt": "She looks shy, with blushing cheeks and a small smile"},
+        "surprised": {"weight": 1, "prompt": "She looks surprised, with wide eyes and a small open mouth"},
+        "angry": {"weight": 1, "prompt": "She looks angry, with furrowed brows and a frown"},
+        "pouting": {"weight": 1, "prompt": "She is pouting with puffed cheeks"},
+        "sad": {"weight": 1, "prompt": "She looks sad, with downturned eyebrows and a slight frown"},
+        "crying": {"weight": 0.7, "prompt": "She is crying, with tears running down her cheeks"},
+        "sleepy": {"weight": 0.8, "prompt": "She looks sleepy, with heavy eyelids"},
+        "smug": {"weight": 1, "prompt": "She has a smug smirk"},
+        "serious": {"weight": 1, "prompt": "She has a serious, determined expression"},
+        "embarrassed": {"weight": 1, "prompt": "She looks embarrassed, with a flustered blush and a wavy mouth"},
+        "wink": {"weight": 0.8, "prompt": "She is winking with a playful smile"},
+        "worried": {"weight": 0.8, "prompt": "She looks worried, with raised inner eyebrows"}
+      }
+    },
+    "view": {
+      "values": {
+        "front": {"weight": 3, "prompt": "facing the viewer in a front view"},
+        "three_quarter_left": {"weight": 1.5, "prompt": "turned slightly to the left in a three-quarter view"},
+        "three_quarter_right": {"weight": 1.5, "prompt": "turned slightly to the right in a three-quarter view"},
+        "side_glance": {"weight": 1, "prompt": "with her body angled and her eyes glancing sideways at the viewer"},
+        "head_tilt": {"weight": 1, "prompt": "facing the viewer with her head tilted a little to one side"}
+      }
+    },
+    "outfit_type": {
+      "values": {
+        "sailor_uniform": {"weight": 2, "prompt": "a {outfit_color} sailor-style school uniform with a neckerchief"},
+        "blazer_uniform": {"weight": 2, "prompt": "a {outfit_color} school blazer over a white shirt with a ribbon tie"},
+        "hoodie": {"weight": 1.5, "prompt": "a {outfit_color} hoodie"},
+        "t_shirt": {"weight": 1.5, "prompt": "a {outfit_color} casual t-shirt"},
+        "knit_sweater": {"weight": 1.5, "prompt": "a {outfit_color} knit sweater"},
+        "cardigan": {"weight": 1.5, "prompt": "a {outfit_color} cardigan over a white blouse"},
+        "sundress": {"weight": 1.5, "prompt": "a {outfit_color} sundress with thin shoulder straps"},
+        "maid_outfit": {"weight": 1, "prompt": "a {outfit_color} maid outfit with a white frilled apron"},
+        "kimono": {"weight": 1, "prompt": "a {outfit_color} traditional kimono with an obi"},
+        "qipao": {"weight": 0.8, "prompt": "a {outfit_color} qipao (Chinese dress) with a high collar"},
+        "gothic_lolita": {"weight": 1, "prompt": "a {outfit_color} gothic lolita dress with lace trim"},
+        "turtleneck": {"weight": 1, "prompt": "a {outfit_color} turtleneck sweater"},
+        "blouse_ribbon": {"weight": 1.5, "prompt": "a {outfit_color} blouse with a large neck ribbon"},
+        "bomber_jacket": {"weight": 1, "prompt": "a {outfit_color} bomber jacket over a plain top"},
+        "denim_jacket": {"weight": 0.8, "prompt": "a denim jacket over a {outfit_color} top"},
+        "off_shoulder_top": {"weight": 1, "prompt": "a {outfit_color} off-the-shoulder top"},
+        "track_jacket": {"weight": 0.8, "prompt": "a {outfit_color} zip-up track jacket"},
+        "witch_robe": {"weight": 0.8, "prompt": "a {outfit_color} witch robe with a high collar"},
+        "fantasy_armor": {"weight": 0.8, "prompt": "light {outfit_color} fantasy armor over a cloth tunic"},
+        "yukata": {"weight": 0.8, "prompt": "a {outfit_color} summer yukata with an obi"}
+      }
+    },
+    "hair_style": {
+      "values": {
+        "long_straight": {"weight": 3, "prompt": "She has long straight {hair_color} hair"},
+        "long_wavy": {"weight": 2, "prompt": "She has long wavy {hair_color} hair"},
+        "long_curly": {"weight": 1, "prompt": "She has long curly {hair_color} hair"},
+        "medium_straight": {"weight": 2, "prompt": "She has shoulder-length straight {hair_color} hair"},
+        "medium_wavy": {"weight": 1.5, "prompt": "She has shoulder-length wavy {hair_color} hair"},
+        "bob": {"weight": 2, "prompt": "She has a chin-length {hair_color} bob cut with bangs"},
+        "short_messy": {"weight": 1.5, "prompt": "She has short, tousled {hair_color} hair"},
+        "pixie": {"weight": 0.8, "prompt": "She has a short {hair_color} pixie cut"},
+        "ponytail": {"weight": 2, "prompt": "She has {hair_color} hair tied in a high ponytail"},
+        "side_ponytail": {"weight": 1.2, "prompt": "She has {hair_color} hair tied in a side ponytail"},
+        "twin_tails": {"weight": 2, "prompt": "She has {hair_color} hair in long twin tails"},
+        "twin_braids": {"weight": 1.2, "prompt": "She has {hair_color} hair in two braids over her shoulders"},
+        "single_braid": {"weight": 1.2, "prompt": "She has {hair_color} hair in a single long braid"},
+        "hime_cut": {"weight": 1.2, "prompt": "She has long straight {hair_color} hair in a hime cut with blunt bangs and long side locks"},
+        "double_buns": {"weight": 1, "prompt": "She has {hair_color} hair in two round buns"},
+        "top_bun": {"weight": 1, "prompt": "She has {hair_color} hair in a single bun on top of her head"},
+        "half_up": {"weight": 1.2, "prompt": "She has long {hair_color} hair in a half-up style"}
+      }
+    },
+    "hair_color": {
+      "values": {
+        "black": {"weight": 3, "prompt": "black"},
+        "dark_brown": {"weight": 2, "prompt": "dark brown"},
+        "brown": {"weight": 2.5, "prompt": "brown"},
+        "light_brown": {"weight": 1.5, "prompt": "light brown"},
+        "blonde": {"weight": 2.5, "prompt": "blonde"},
+        "platinum": {"weight": 1, "prompt": "platinum blonde"},
+        "silver": {"weight": 1, "prompt": "silver"},
+        "white": {"weight": 1, "prompt": "white"},
+        "red": {"weight": 1.2, "prompt": "red"},
+        "orange": {"weight": 0.8, "prompt": "orange"},
+        "pink": {"weight": 1.8, "prompt": "pink"},
+        "blue": {"weight": 1.5, "prompt": "blue"},
+        "light_blue": {"weight": 1.2, "prompt": "light blue"},
+        "purple": {"weight": 1.2, "prompt": "purple"},
+        "lavender": {"weight": 0.8, "prompt": "lavender"},
+        "green": {"weight": 1, "prompt": "green"},
+        "mint": {"weight": 0.7, "prompt": "mint green"},
+        "teal": {"weight": 0.7, "prompt": "teal"}
+      }
+    },
+    "hair_accessory": {
+      "values": {
+        "none": {"weight": 4, "prompt": "She has no hair accessories"},
+        "ribbon": {"weight": 2, "prompt": "She wears a {accessory_color} ribbon in her hair"},
+        "hairband": {"weight": 1.5, "prompt": "She wears a {accessory_color} hairband"},
+        "hair_clip": {"weight": 1.5, "prompt": "She wears a pair of {accessory_color} hair clips"},
+        "flower": {"weight": 1, "prompt": "She wears a {accessory_color} flower hairpin"},
+        "scrunchie": {"weight": 1, "prompt": "She wears a {accessory_color} scrunchie"},
+        "headphones": {"weight": 0.8, "prompt": "She wears {accessory_color} headphones around her head"},
+        "cat_ear_headband": {"weight": 0.8, "prompt": "She wears a {accessory_color} cat-ear headband"},
+        "beret": {"weight": 0.8, "prompt": "She wears a {accessory_color} beret"},
+        "star_pin": {"weight": 0.7, "prompt": "She wears a {accessory_color} star-shaped hairpin"},
+        "maid_headdress": {"weight": 8, "prompt": "She wears a {accessory_color} frilled maid headdress"}
+      }
+    },
+    "accessory_color": {
+      "inactive_when": {"hair_accessory": ["none"]},
+      "values": {
+        "white": {"weight": 2, "prompt": "white"},
+        "black": {"weight": 1.5, "prompt": "black"},
+        "red": {"weight": 1.5, "prompt": "red"},
+        "pink": {"weight": 1.5, "prompt": "pink"},
+        "light_blue": {"weight": 1, "prompt": "light blue"},
+        "blue": {"weight": 1, "prompt": "blue"},
+        "yellow": {"weight": 1, "prompt": "yellow"},
+        "green": {"weight": 1, "prompt": "green"},
+        "purple": {"weight": 1, "prompt": "purple"},
+        "orange": {"weight": 0.8, "prompt": "orange"},
+        "cream": {"weight": 0.8, "prompt": "cream"}
+      }
+    },
+    "eye_color": {
+      "values": {
+        "brown": {"weight": 2.5, "prompt": "brown"},
+        "amber": {"weight": 1.2, "prompt": "amber"},
+        "golden": {"weight": 1.2, "prompt": "golden"},
+        "green": {"weight": 1.5, "prompt": "green"},
+        "blue": {"weight": 2, "prompt": "blue"},
+        "light_blue": {"weight": 1, "prompt": "light blue"},
+        "teal": {"weight": 0.8, "prompt": "teal"},
+        "purple": {"weight": 1.2, "prompt": "purple"},
+        "red": {"weight": 1.2, "prompt": "red"},
+        "pink": {"weight": 0.8, "prompt": "pink"}
+      }
+    },
+    "eye_shape": {
+      "values": {
+        "round": {"weight": 2.5, "prompt": "She has big round {eye_color} eyes"},
+        "large_sparkling": {"weight": 2, "prompt": "She has large sparkling {eye_color} eyes with bright highlights"},
+        "almond": {"weight": 1.5, "prompt": "She has almond-shaped {eye_color} eyes"},
+        "droopy": {"weight": 1.5, "prompt": "She has gentle droopy {eye_color} eyes with downturned outer corners"},
+        "sharp": {"weight": 1.5, "prompt": "She has sharp, upturned {eye_color} eyes"},
+        "half_lidded": {"weight": 1, "prompt": "She has half-lidded {eye_color} eyes"},
+        "narrow": {"weight": 0.8, "prompt": "She has narrow {eye_color} eyes"},
+        "cat_like": {"weight": 1, "prompt": "She has cat-like {eye_color} eyes with slit-like pupils"}
+      }
+    },
+    "skin_tone": {
+      "values": {
+        "porcelain": {"weight": 2, "prompt": "She has very fair, porcelain-like skin"},
+        "light": {"weight": 3, "prompt": "She has light skin"},
+        "medium": {"weight": 2, "prompt": "She has medium skin"},
+        "tan": {"weight": 1.5, "prompt": "She has tan skin"},
+        "brown": {"weight": 1, "prompt": "She has brown skin"},
+        "dark": {"weight": 1, "prompt": "She has dark brown skin"}
+      }
+    },
+    "outfit_color": {
+      "values": {
+        "white": {"weight": 2, "prompt": "white"},
+        "black": {"weight": 2, "prompt": "black"},
+        "navy_blue": {"weight": 2, "prompt": "navy blue"},
+        "red": {"weight": 1.5, "prompt": "red"},
+        "pink": {"weight": 1.5, "prompt": "pink"},
+        "light_blue": {"weight": 1.5, "prompt": "light blue"},
+        "green": {"weight": 1.2, "prompt": "green"},
+        "yellow": {"weight": 1, "prompt": "yellow"},
+        "purple": {"weight": 1, "prompt": "purple"},
+        "cream": {"weight": 1.2, "prompt": "cream"},
+        "brown": {"weight": 1, "prompt": "brown"},
+        "orange": {"weight": 0.8, "prompt": "orange"},
+        "teal": {"weight": 0.8, "prompt": "teal"},
+        "burgundy": {"weight": 1, "prompt": "burgundy"},
+        "lavender": {"weight": 0.8, "prompt": "lavender"}
+      }
+    }
+  },
+  "constraints": [
+    {"when": {"outfit_type": ["sailor_uniform"]}, "require": {"outfit_color": ["white", "navy_blue", "black", "light_blue", "red", "pink", "green"]}},
+    {"when": {"outfit_type": ["blazer_uniform"]}, "require": {"outfit_color": ["navy_blue", "black", "brown", "green", "burgundy", "cream", "red"]}},
+    {"when": {"outfit_type": ["maid_outfit"]}, "require": {"outfit_color": ["black", "navy_blue", "burgundy", "pink", "light_blue", "brown", "purple", "green"]}},
+    {"when": {"outfit_type": ["gothic_lolita"]}, "require": {"outfit_color": ["black", "burgundy", "purple", "navy_blue", "pink", "white", "red"]}},
+    {"when": {"outfit_type": ["witch_robe"]}, "require": {"outfit_color": ["black", "purple", "navy_blue", "burgundy", "green", "teal"]}},
+    {"when": {"outfit_type": ["fantasy_armor"]}, "require": {"outfit_color": ["white", "cream", "navy_blue", "red", "green", "teal", "purple"]}},
+    {"when": {"hair_accessory": ["maid_headdress"]}, "require": {"outfit_type": ["maid_outfit"], "accessory_color": ["white", "cream", "black"]}},
+    {"when": {"outfit_type": ["maid_outfit"]}, "forbid": {"hair_accessory": ["headphones", "cat_ear_headband", "beret"]}},
+    {"when": {"hair_accessory": ["scrunchie"]}, "require": {"hair_style": ["ponytail", "side_ponytail", "twin_tails", "twin_braids", "single_braid", "double_buns", "top_bun"]}},
+    {"when": {"hair_accessory": ["beret"]}, "forbid": {"hair_style": ["top_bun", "double_buns", "ponytail", "twin_tails"]}},
+    {"when": {"hair_accessory": ["headphones", "cat_ear_headband"]}, "forbid": {"hair_style": ["double_buns", "top_bun"]}},
+    {"when": {"outfit_type": ["kimono", "yukata", "qipao"]}, "forbid": {"art_style": ["flat_vector"]}},
+    {"differ": ["accessory_color", "hair_color"]}
+  ]
+}
