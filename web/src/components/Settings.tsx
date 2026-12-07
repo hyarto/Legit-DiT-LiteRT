@@ -2,7 +2,7 @@ import { TastePanel } from "./Taste";
 import { POSE_EVERY, POSE_WINDOW } from "../lib/posestream";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { cachedNames, clearWeightCache, deleteWeight, loadWeights, type Manifest } from "../lib/assets";
-import { DECODER_FILES, DIT_FILE, FEED_MASK_DIT_FILE, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
+import { DECODER_FILES, DIT_FILE, FEED_DIT_FILE, MODEL_LABEL, VARIANTS, GH_REPO, GH_TAG, HAS_EXPLICIT_BASE } from "../lib/config";
 import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { MASK_H, MASK_W, POSE_NAMES, legMask, maskToImageData } from "../lib/legrig";
 import { ensureRuntime, webgpuUsable, type BackendChoice } from "../lib/pipeline";
@@ -12,6 +12,7 @@ import {
   subscribeBench, subscribeFeedPerf, type PrecisionPref,
 } from "../lib/feedPerf";
 import { batchName, feedFile, hqFile, prefetchScreens } from "../lib/config";
+import { getModel, subscribeModel } from "../lib/model";
 import { BUILD, applyUpdate, buildLabel, checkForUpdate, getPwa, promptInstall, refreshStorage, repairApp, requestPersist, subscribePwa } from "../lib/pwa";
 import {
   MIRRORS, getActiveSource, getSettings, normalizeMirror, setSettings, subscribeSource, testMirrors,
@@ -88,12 +89,13 @@ export function FeedInferenceSection({ manifest, maskReady, studioPrecision, cho
   const perf = useSyncExternalStore(subscribeFeedPerf, getFeedPerf);
   const bench = useSyncExternalStore(subscribeBench, getBenchState);
   const fs = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
+  const model = useSyncExternalStore(subscribeModel, getModel);   // feedFile / hqFile / benchKey follow the chosen model
   const [gpu, setGpu] = useState<{ ok: boolean; f16: boolean; adapter: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const cancel = useRef(false);
   useEffect(() => { let off = false; webgpuUsable().then((g) => { if (!off) setGpu({ ok: g.ok, f16: !!g.f16, adapter: g.adapter ?? "" }); }); return () => { off = true; }; }, []);
 
-  const flavor = resolveFlavor(fs, !!manifest?.files[FEED_MASK_DIT_FILE] && maskReady);
+  const flavor = resolveFlavor(fs, !!manifest?.files[FEED_DIT_FILE[model]] && maskReady);
   const hq = lowMemory || !manifest?.files[hqFile(flavor, "cfg8")] ? "cfg4" : "cfg8";
   const adapter = gpu?.adapter ?? "";
   const effPrec: "fp16" | "fp32" = perf.precision === "auto" ? (studioPrecision === "fp16" && !perf.fp16Bad.includes(adapter) ? "fp16" : "fp32") : perf.precision;
@@ -211,7 +213,8 @@ export function FeedInferenceSection({ manifest, maskReady, studioPrecision, cho
  */
 export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifest | null; maskReady: boolean }) {
   const fs = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
-  const inRelease = !!manifest?.files[FEED_MASK_DIT_FILE];
+  const model = useSyncExternalStore(subscribeModel, getModel);
+  const inRelease = !!manifest?.files[FEED_DIT_FILE[model]];
   const available = inRelease && maskReady;
   const flavor = resolveFlavor(fs, available);
   const guided = flavor === "mask";
@@ -222,8 +225,8 @@ export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifes
 
       <h4 className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Feed model</h4>
       <div className="grid gap-2">
-        <Choice sel title="Mask-refine cfg4 (Feather Mix V2)" badge={mb(FEED_MASK_DIT_FILE)} onClick={() => undefined}
-          desc="Use the mask model as the feed model – works without any silhouette (it is simply told there is no mask) and with the larger mask-refine vocabulary. Its 8-step refine uses mask-refine cfg8" />
+        <Choice sel title={`${MODEL_LABEL[model]} cfg4`} badge={mb(FEED_DIT_FILE[model])} onClick={() => undefined}
+          desc={`The feed runs the ${MODEL_LABEL[model]} 4-step student – it works without any silhouette (it is simply told there is no mask) and with the full mask-refine vocabulary. Its 8-step refine uses ${MODEL_LABEL[model]} cfg8 (or cfg4×8 in low-memory mode). Switch Aspen / Vinca in “Generation model” above`} />
       </div>
 
       <h4 className="mb-1.5 mt-3 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Guidance</h4>
@@ -234,7 +237,7 @@ export function FeedSettingsSection({ manifest, maskReady }: { manifest: Manifes
           desc="Every card gets a leg-pose silhouette; leg build, shoe family and pose come from the mask, everything else is random but consistent with the garment. The poses evolve as you scroll down: new ones keep joining, old ones retire. Uses the mask-refine model" />
       </div>
 
-      {!available && <p className="mt-2 text-[11px] text-amber-300/90">{inRelease ? "Loading the mask-refine vocabulary…" : "This release has no mask-refine feed model."}</p>}
+      {!available && <p className="mt-2 text-[11px] text-amber-300/90">{inRelease ? "Loading the mask-refine vocabulary…" : `This release has no ${MODEL_LABEL[model]} feed model.`}</p>}
       {available && (
         <details className="mt-2" open={guided}>
           <summary className="cursor-pointer text-[11px] text-zinc-400">Pose presets ({POSE_NAMES.length} base poses – each card draws from a sliding window of ever-new variations: {POSE_WINDOW} live at a time, one new every {POSE_EVERY} cards)</summary>
@@ -333,12 +336,14 @@ export function SourceSettings() {
 }
 
 // ------------------------------------------------------------------ app & offline
-const MODEL_ROWS: { file: string; title: string; note: string }[] = [
-  { file: FEED_MASK_DIT_FILE, title: "Feed model · Mask-refine cfg4", note: "endless feed + its 8-step refine (Feather Mix V2)" },
-  { file: batchName(FEED_MASK_DIT_FILE, 2), title: "Feed model ×2 batch", note: "optional – 2 cards per GPU call (Feed inference)" },
-  { file: batchName(FEED_MASK_DIT_FILE, 4), title: "Feed model ×4 batch", note: "optional – 4 cards per GPU call (Feed inference)" },
+const MODEL_ROWS: { file: string; title: string; note: string; model?: "maskrefine" | "vinca" }[] = [
+  ...VARIANTS.flatMap((v) => [
+    { file: FEED_DIT_FILE[v], title: `Feed model · ${MODEL_LABEL[v]} cfg4`, note: `endless feed + its 8-step refine${v === "vinca" ? " (Vinca: attention at two scales)" : ""}`, model: v },
+    { file: batchName(FEED_DIT_FILE[v], 2), title: `${MODEL_LABEL[v]} feed ×2 batch`, note: "optional – 2 cards per GPU call (Feed inference)", model: v },
+    { file: batchName(FEED_DIT_FILE[v], 4), title: `${MODEL_LABEL[v]} feed ×4 batch`, note: "optional – 4 cards per GPU call (Feed inference)", model: v },
+  ]),
   { file: DECODER_FILES.taef2, title: "TAEF2 decoder", note: "tiny latent → image decoder (feed + Studio)" },
-  { file: DIT_FILE.maskrefine, title: "Studio · Mask-refine cfg8", note: "best 8-step quality, optional pose silhouette" },
+  ...VARIANTS.map((v) => ({ file: DIT_FILE[v], title: `Studio · ${MODEL_LABEL[v]} cfg8`, note: "best 8-step quality, optional pose silhouette", model: v })),
   { file: DECODER_FILES.vae, title: "FLUX.2 VAE decoder", note: "sharpest decoder (Studio)" },
 ];
 const fmtMb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
@@ -383,6 +388,7 @@ function AppVersion({ savedModels, savedBytes }: { savedModels: number; savedByt
 
 export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
   const pwa = useSyncExternalStore(subscribePwa, getPwa);
+  useSyncExternalStore(subscribeModel, getModel);   // "Save feed essentials" follows the chosen model
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const [prog, setProg] = useState<Record<string, { loaded: number; total: number; phase: string }>>({});
   const [running, setRunning] = useState<string | null>(null);
@@ -427,7 +433,7 @@ export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
     void refresh();
   };
 
-  const essentials = [FEED_MASK_DIT_FILE, DECODER_FILES.taef2].filter((f) => manifest?.files[f]);
+  const essentials = [FEED_DIT_FILE[getModel()], DECODER_FILES.taef2].filter((f) => manifest?.files[f]);
   const essentialsMissing = essentials.filter((f) => !saved.has(f));
   const essentialsBytes = essentialsMissing.reduce((a, f) => a + (manifest?.files[f]?.bytes ?? 0), 0);
   const pct = (f: string) => { const p = prog[f]; return p && p.total ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0; };

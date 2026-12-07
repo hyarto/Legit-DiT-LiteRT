@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Manifest } from "../lib/assets";
 import type { Vocab } from "../lib/attributes";
-import { prefetchScreens, hqFile, type FeedFlavor, type HqKind } from "../lib/config";
+import { prefetchScreens, hqFile, MODEL_LABEL, type FeedFlavor, type HqKind } from "../lib/config";
+import { getModel, subscribeModel } from "../lib/model";
+import { ModelPicker } from "./ModelPicker";
 import { getFeedSettings, resolveFlavor, setFeedSettings, subscribeFeedSettings } from "../lib/feedSettings";
 import { taste } from "../lib/foryou";
 import { POSE_EVERY, POSE_WINDOW, poseHead, upcomingEntries } from "../lib/posestream";
@@ -36,6 +38,8 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
   // Settings → Endless feed → mask guidance: Feather Mix V2 students + a pre-rendered leg-pose silhouette per card
   const fset = useSyncExternalStore(subscribeFeedSettings, getFeedSettings);
   const flavor: FeedFlavor = resolveFlavor(fset);
+  /** Aspen / Vinca (Settings, Studio and the chips below share it): a switch builds a fresh engine + cards, like the mask setting */
+  const model = useSyncExternalStore(subscribeModel, getModel);
   const smooth = fset.smooth;
   const feedVocab = vocab;
   const [theme, setTheme] = useState<ThemeId>("mix");
@@ -80,14 +84,14 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
     pipe.precision = effPrecision;
     let eng = engineRef.current;
     let hq = hqKind;
-    if ((eng && eng.flavor !== flavor) || storeRef.current.flavor !== flavor) {
-      // the mask setting changed: other models, other vocabulary, other kind of cards → fresh engine and batch
+    if ((eng && (eng.flavor !== flavor || eng.model !== model)) || storeRef.current.flavor !== flavor || (storeRef.current.items[0] && storeRef.current.items[0].variant !== model)) {
+      // the mask setting or the model changed: other weights / guidance, other kind of cards → fresh engine and batch
       eng?.dispose(); eng = null; engineRef.current = null; setEngine(null);
       const s = new FeedStore(feedVocab, newSeed(), "mix", flavor);
       storeRef.current.revoke(); storeRef.current = s;
       setOpenId(null); setTheme("mix"); setStore(s);
       savedScroll.current = 0; window.scrollTo({ top: 0 });
-      if (!manifest.files[hqFile(flavor, "cfg8")] && hqKind === "cfg8") { hq = "cfg4"; setHqKind("cfg4"); }
+      if (!manifest.files[hqFile(flavor, "cfg8", model)] && hqKind === "cfg8") { hq = "cfg4"; setHqKind("cfg4"); }
     }
     if (eng && (engineCfg.current.batch !== bc.batch || engineCfg.current.precision !== effPrecision)) {
       // another batch size / precision: the compiled models change, the cards stay (unfinished ones simply restart)
@@ -95,7 +99,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
     }
     if (!eng) {
       engineCfg.current = { batch: bc.batch, precision: effPrecision };
-      eng = new FeedEngine(pipe, manifest, feedVocab, storeRef.current, choice, hq, flavor, { batch: bc.batch });
+      eng = new FeedEngine(pipe, manifest, feedVocab, storeRef.current, choice, hq, flavor, { batch: bc.batch, model });
       eng.log = log;
       eng.onFp16Fail = () => markFp16Bad(adapter);
       eng.setSmooth(getFeedSettings().smooth);
@@ -106,7 +110,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
     eng.init().catch((e) => log(`feed init failed: ${e instanceof Error ? e.message : e}`));
     return () => { eng?.pause(true); eng?.release(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, flavor, gpu, bench.running, bc.batch, effPrecision]);
+  }, [active, flavor, model, gpu, bench.running, bc.batch, effPrecision]);
 
   useEffect(() => () => { engineRef.current?.dispose(); engineRef.current = null; }, []);
 
@@ -282,6 +286,7 @@ export function Feed({ manifest, vocab, pipe, active, choice, precision, lowMemo
               onClick={() => setFeedSettings({ mask: flavor !== "mask" })}
               title="Silhouette-guided feed (default): a leg-pose silhouette per card. Off = attributes only (also in Settings)"
             >🦵 Mask guide</button>
+            <ModelPicker manifest={manifest} compact />
           </div>
           {/* low-power smooth-scroll toggle: outside the sideways chip strip so it is always on screen (also in Settings → Endless feed → Scrolling) */}
           <button
@@ -449,7 +454,7 @@ function LoadBanner({ s }: { s: EngineStatus }) {
         <div className="mb-2 font-medium text-white">Loading the feed models…</div>
         {parts.map(({ k, m }) => (
           <div key={k} className="mb-1.5 text-[11px] text-zinc-400">
-            <div className="flex justify-between"><span>{k === "fast" ? `4-step DiT (mask-refine cfg4)` : "TAEF2 decoder"}</span>
+            <div className="flex justify-between"><span>{k === "fast" ? `4-step DiT (${MODEL_LABEL[getModel()]} cfg4)` : "TAEF2 decoder"}</span>
               <span>{m.state === "downloading" ? `${mb(m.loaded)}/${mb(m.total)} MB` : m.state === "compiling" ? "compiling…" : m.state === "ready" ? "ready" : m.state === "downloaded" ? "downloaded" : m.state === "error" ? "error" : "…"}</span></div>
             <div className="h-1 overflow-hidden rounded bg-white/10"><div className="h-full bg-violet-400 transition-all" style={{ width: `${m.state === "ready" || m.state === "compiling" ? 100 : (m.loaded / Math.max(m.total, 1)) * 100}%` }} /></div>
           </div>
@@ -483,9 +488,9 @@ function Hud({ prefetch, s, g, hqKind, setHqKind, manifest, flavor, n, head, onC
     <div className="fixed inset-x-0 bottom-0 z-40 rounded-t-2xl border border-white/10 bg-zinc-950/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur animate-[sheet_.2s_ease-out_both] sm:inset-x-auto sm:bottom-3 sm:left-3 sm:w-[300px] sm:rounded-2xl sm:pb-3">
       <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">Feed engine <button className="chip !py-0" onClick={onClose}>✕</button></div>
       <div className="space-y-1">
-        {row("fast", "4-step DiT · mask-refine cfg4")}
+        {row("fast", `4-step DiT · ${MODEL_LABEL[getModel()]} cfg4`)}
         {row("dec", "TAEF2 decoder")}
-        {row("hq", `8-step DiT · mask-refine ${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
+        {row("hq", `8-step DiT · ${MODEL_LABEL[getModel()]} ${s.hqKind === "cfg8" ? "cfg8" : "cfg4×8"}`)}
       </div>
       <div className="mt-2 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
         {s.backend ?? "…"} · {s.precision}{s.batch > 1 ? ` · batch ${s.batch}` : ""} · {n} cards laid out · {g.cols}×{Math.round(g.perScreen / g.cols)} per screen
@@ -496,7 +501,7 @@ function Hud({ prefetch, s, g, hqKind, setHqKind, manifest, flavor, n, head, onC
       <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
         8-step model
         {(["cfg8", "cfg4"] as HqKind[]).map((k) => (
-          <button key={k} disabled={k === "cfg8" && !manifest.files[hqFile(flavor, "cfg8")]} onClick={() => setHqKind(k)} className={`chip !py-0.5 text-[11px] ${hqKind === k ? "chip-on" : ""}`}>{k === "cfg8" ? "cfg8" : "cfg4×8 (less memory)"}</button>
+          <button key={k} disabled={k === "cfg8" && !manifest.files[hqFile(flavor, "cfg8", getModel())]} onClick={() => setHqKind(k)} className={`chip !py-0.5 text-[11px] ${hqKind === k ? "chip-on" : ""}`}>{k === "cfg8" ? "cfg8" : "cfg4×8 (less memory)"}</button>
         ))}
       </div>
     </div>

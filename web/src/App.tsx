@@ -3,12 +3,14 @@ import { Feed } from "./components/Feed";
 import type { FeedItem } from "./lib/feed";
 import { clearWeightCache, fetchJson, getCachedJson, type Manifest, type Progress } from "./lib/assets";
 import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
-import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, DIT_FILE, MASK_ATTRIBUTES_FILE, type DecoderKind, type Variant } from "./lib/config";
+import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, MASK_ATTRIBUTES_FILE, MODEL_LABEL, modelAvailable, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 import { FeedInferenceSection, FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
 import { BUILD, applyUpdate, buildLabel, dismissJustUpdated, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
 import { getSettings } from "./lib/source";
+import { getModel, setModel, subscribeModel } from "./lib/model";
+import { ModelPicker } from "./components/ModelPicker";
 
 interface Dl { loaded: number; total: number; phase: string }
 const mb = (n: number) => (n / 1e6).toFixed(0);
@@ -21,8 +23,8 @@ export default function App() {
 
   const [mode, setMode] = useState<"studio" | "feed">(() => (location.hash === "#feed" ? "feed" : "studio"));
   const [feedSeen, setFeedSeen] = useState(() => location.hash === "#feed");
-  /** the only generation model: Feather Mix V2 mask-refine (the old text-only students are retired) */
-  const variant: Variant = "maskrefine";
+  /** the generation model: Aspen (`maskrefine`, default) or Vinca – both mask-refine students (Settings / Studio / feed bar) */
+  const variant: Variant = useSyncExternalStore(subscribeModel, getModel);
   const [decoder, setDecoder] = useState<DecoderKind>(DEFAULT_DECODER);
   // ?backend=wasm|webgpu  ?precision=fp32|fp16  ?lowmem=1  – handy for support / testing
   const qp = useMemo(() => new URLSearchParams(location.search), []);
@@ -55,6 +57,8 @@ export default function App() {
         if (started) return;
         started = true;
         const p = new Pipeline(m, v); p.log = log; pipe.current = p;
+        // a release without Vinca (or a stale saved manifest): use Aspen for this session, keep the saved choice
+        if (!modelAvailable(m, getModel())) setModel("maskrefine", false);
         setManifest(m); setVocab(v);
         setLabels((l) => sanitize(v, l));
       };
@@ -86,7 +90,7 @@ export default function App() {
     try {
       const t0 = performance.now();
       const useSeed = opts?.seed ?? seed;
-      const mask = opts?.mask ?? (variant === "maskrefine" ? maskRef.current?.read() ?? null : null);
+      const mask = opts?.mask ?? maskRef.current?.read() ?? null;
       const r = await p.generate({
         variant, decoder, labels, seed: useSeed, mask, noise: opts?.noise, choice, lowMemory, onProgress: onProg,
         onLoad: (w) => setStage(`Loading ${w}`),
@@ -193,6 +197,11 @@ export default function App() {
       {settingsOpen && (
         <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
           <div className="space-y-5">
+            <section>
+              <h3 className="label !mb-2">Generation model</h3>
+              <ModelPicker manifest={manifest} />
+              <p className="mt-1.5 text-[11px] text-zinc-500">Aspen is the lighter student; Vinca adds attention at the 18×12 scale too (more compute, crisper hems and socks). Used by Studio and the endless feed; the weights are downloaded the first time you use them.</p>
+            </section>
             <FeedSettingsSection manifest={manifest} maskReady={!!vocab} />
             <FeedInferenceSection manifest={manifest} maskReady={!!vocab} studioPrecision={precision} choice={choice} lowMemory={lowMemory} />
             <OfflineSettings manifest={manifest} />
@@ -237,10 +246,8 @@ export default function App() {
           <div className="card grid gap-4 sm:grid-cols-2">
             <div>
               <span className="label">Model</span>
-              <div className="chip chip-on w-full py-2 text-center text-sm">
-                Mask-refine CFG 8 (Feather Mix V2){manifest?.files[DIT_FILE.maskrefine] ? ` · ${mb(manifest.files[DIT_FILE.maskrefine].bytes)} MB` : ""}
-              </div>
-              <p className="mt-1.5 text-xs text-zinc-500">Works with or without a pose silhouette – draw one on the right, or leave it empty and the model draws the legs on its own.</p>
+              <ModelPicker manifest={manifest} disabled={busy} />
+              <p className="mt-1.5 text-xs text-zinc-500">{MODEL_LABEL[variant]} · 8 steps. Works with or without a pose silhouette – draw one on the right, or leave it empty and the model draws the legs on its own. The endless feed uses the same choice.</p>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
@@ -370,7 +377,7 @@ export default function App() {
             )}
           </div>
 
-          <div className={`card ${variant === "maskrefine" ? "" : "hidden"}`}>
+          <div className="card">
             <h2 className="mb-2 flex items-center justify-between text-sm font-semibold text-white">Pose mask <span className="text-xs font-normal text-zinc-500">{hasMask ? "active" : "empty = no guidance"}</span></h2>
             <MaskEditor ref={maskRef} onChange={setHasMask} />
           </div>

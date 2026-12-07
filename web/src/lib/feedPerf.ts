@@ -13,6 +13,7 @@
  * URL overrides for one page load: `?feedprec=auto|fp16|fp32`, `?batch=<n>|auto`, `?mem=<MB>`.
  */
 import type { Manifest } from "./assets";
+import { currentModel } from "./model";
 import { batchName, DECODER_FILES, feedFile, hqFile, type FeedFlavor, type HqKind } from "./config";
 
 export type PrecisionPref = "auto" | "fp16" | "fp32";
@@ -157,7 +158,8 @@ export interface BatchChoice {
   est: Record<number, number>;
 }
 
-export const benchKey = (adapter: string, precision: string, _flavor?: FeedFlavor) => `${adapter || "?"}|${precision}|maskrefine`;
+/** per adapter, precision and generation model (Aspen = `maskrefine` – the key older saved benchmarks already use) */
+export const benchKey = (adapter: string, precision: string, _flavor?: FeedFlavor) => `${adapter || "?"}|${precision}|${currentModel()}`;
 
 /** The batch size the feed will use: the user's choice (or the benchmark's), clamped to what the release ships and what the memory budget fits. */
 export function chooseBatch(p: FeedPerf, m: Manifest | null, flavor: FeedFlavor, precision: "fp16" | "fp32", hq: HqKind, adapter: string, backend: string): BatchChoice {

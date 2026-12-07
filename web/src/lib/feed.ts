@@ -1,5 +1,6 @@
 import { PRESETS, sanitize, type Labels, type Vocab } from "./attributes";
 import type { FeedFlavor, Variant } from "./config";
+import { currentModel } from "./model";
 import type { MaskSpec } from "./legrig";
 import { attachMask, randomMaskLabels } from "./maskfeed";
 import { chooseCandidate, featuresOf, taste, type Feats } from "./foryou";
@@ -107,7 +108,7 @@ export function makeItem(vocab: Vocab, feedSeed: number, index: number, theme: T
   const title = [color, labels.global.outfit, labels.global.style].filter(Boolean).map(pretty).join(" · ") || "outfit";
   const pose = maskSpec?.pose;
   return {
-    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", variant: "maskrefine", mask, maskSpec,
+    id: index, seed, labels, crop, title, tint: TINTS[color] ?? "#3a3a48", variant: currentModel(), mask, maskSpec,
     key: `${feedSeed}:${index}:${salt}`, feats: featuresOf(labels, pose), pose,
     state: "queued", step: 0, rstage: "idle", rstep: 0,
   };

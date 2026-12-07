@@ -138,9 +138,9 @@ export class Pipeline {
   /** `vocab` is the mask-refine students' vocabulary (`attributes-maskrefine.json`) – the only generation models */
   constructor(public manifest: Manifest, public vocab: Vocab) {}
 
-  /** I/O spec + vocabulary of a Studio variant (the mask-refine students' one-hot sizes). */
-  specFor(_variant: Variant) {
-    return { io: ditIo(this.manifest, "maskrefine"), vocab: this.vocab };
+  /** I/O spec + vocabulary of a Studio model (Aspen = `maskrefine`, Vinca = `vinca`: same one-hot sizes and vocabulary). */
+  specFor(variant: Variant) {
+    return { io: ditIo(this.manifest, variant), vocab: this.vocab };
   }
 
   async compile(bytes: Uint8Array, choice: BackendChoice, label: string, batch = 1): Promise<Loaded> {

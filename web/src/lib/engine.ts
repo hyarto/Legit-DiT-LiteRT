@@ -10,9 +10,10 @@
  * most important, so a refine job started from the viewer pre-empts the background feed at step granularity
  * without losing any already-computed step of the feed image that was in flight.
  */
+import { currentModel } from "./model";
 import { ditIo, loadWeights, type DitIo, type Manifest } from "./assets";
 import { onehot, type Vocab } from "./attributes";
-import { DECODER_FILES, FEED_STEPS, HQ_STEPS, batchName, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind } from "./config";
+import { DECODER_FILES, FEED_STEPS, HQ_STEPS, batchName, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind, type Variant } from "./config";
 import type { FeedItem, FeedStore } from "./feed";
 import { imageDataToBlob, toUnit, unitToImageData } from "./image";
 import { isScrolling, onScrollIdle } from "./scrollActivity";
@@ -71,6 +72,8 @@ export class FeedEngine {
   private zeroMask: Float32Array;
   /** I/O spec of the feed students (the mask-refine ones have bigger one-hot tables than the original ones) */
   private io: DitIo;
+  /** the generation model (Aspen / Vinca) this engine was built for – it never changes; a model switch builds a new engine */
+  readonly model: Variant;
   private backend: Backend = "wasm";
   /** static batch size of the compiled feed DiT (cards per GPU call) */
   private B = 1;
@@ -93,15 +96,16 @@ export class FeedEngine {
     /** `refine` = mask-refine students told there is no silhouette;  `mask` = guided by each card's pose silhouette */
     readonly flavor: FeedFlavor = "mask",
     /** `batch` > 1 runs the `-b<N>` student: N cards advance per GPU call (falls back to 1 when the release has no such file) */
-    opts: { batch?: number } = {},
+    opts: { batch?: number; model?: Variant } = {},
   ) {
-    this.io = ditIo(manifest, feedVariantKey(flavor));
+    this.model = opts.model ?? currentModel();
+    this.io = ditIo(manifest, feedVariantKey(flavor, this.model));
     const wantB = Math.max(1, Math.floor(opts.batch ?? 1));
-    this.B = wantB > 1 && manifest.files[batchName(feedFile(flavor), wantB)] ? wantB : 1;
+    this.B = wantB > 1 && manifest.files[batchName(feedFile(flavor, this.model), wantB)] ? wantB : 1;
     const [, MH, MW] = this.io.pose_mask_nhwc;
     this.zeroMask = new Float32Array(MH * MW);
     const m = (): ModelInfo => ({ state: "idle", loaded: 0, total: 0 });
-    if (hqKind === "cfg8" && !manifest.files[hqFile(flavor, "cfg8")]) hqKind = "cfg4";
+    if (hqKind === "cfg8" && !manifest.files[hqFile(flavor, "cfg8", this.model)]) hqKind = "cfg4";
     this.st = { phase: "idle", backend: null, precision: pipe.precision, hqKind, models: { fast: m(), dec: m(), hq: m() }, done: 0, rate: 0, paused: false, busy: "", batch: this.B, smooth: false, holding: false };
     this.status = this.st;
     document.addEventListener("visibilitychange", this.onVis);
@@ -192,7 +196,7 @@ export class FeedEngine {
   }
 
   setHqKind(kind: HqKind) {
-    if (kind === this.st.hqKind || (kind === "cfg8" && !this.manifest.files[hqFile(this.flavor, "cfg8")])) return;
+    if (kind === this.st.hqKind || (kind === "cfg8" && !this.manifest.files[hqFile(this.flavor, "cfg8", this.model)])) return;
     if (this.st.hqKind === "cfg8") this.freeModel("hq");
     delete this.loaded.hq; delete this.bytes.hq; delete this.dl.hq;
     this.st.hqKind = kind;
@@ -231,7 +235,7 @@ export class FeedEngine {
 
   // ------------------------------------------------------------------ models
   private fileOf(k: Key): string {
-    return k === "fast" ? batchName(feedFile(this.flavor), this.B) : k === "dec" ? DECODER_FILES.taef2 : hqFile(this.flavor, this.st.hqKind);
+    return k === "fast" ? batchName(feedFile(this.flavor, this.model), this.B) : k === "dec" ? DECODER_FILES.taef2 : hqFile(this.flavor, this.st.hqKind, this.model);
   }
 
   /** hq with cfg4 is the very same compiled model as `fast` (cfg4 supports 4 and 8 steps). */
@@ -299,7 +303,7 @@ export class FeedEngine {
 
   private async _init() {
     this.st.phase = "loading"; this.st.err = undefined; this.emit(true);
-    if (!this.manifest.files[feedFile(this.flavor)]) throw new Error(`The release has no ${feedFile(this.flavor)} (4-step student) – feed mode needs it.`);
+    if (!this.manifest.files[feedFile(this.flavor, this.model)]) throw new Error(`The release has no ${feedFile(this.flavor, this.model)} (4-step student) – feed mode needs it.`);
     if (!this.manifest.files[DECODER_FILES.taef2]) throw new Error(`The release has no ${DECODER_FILES.taef2} (TAEF2) – feed mode needs it.`);
     await ensureRuntime();
     const g = await webgpuUsable();

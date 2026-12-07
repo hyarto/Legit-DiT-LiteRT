@@ -22,6 +22,10 @@ const ALLOWED = new Set([
   "legit-dit-original-cfg8.tflite",
   "legit-dit-maskrefine-cfg8.tflite",
   "legit-dit-maskrefine-cfg4.tflite", // Feather Mix V2 4-step student (endless feed, mask-guided mode)
+  "legit-dit-vinca-cfg8.tflite", // Vinca (Oleander's dense student, middle-resolution DiT blocks) 8-step
+  "legit-dit-vinca-cfg4.tflite", // Vinca 4-step (endless feed)
+  "verify_report_vinca.json",
+  "attributes-vinca.json", // only if Vinca's vocabulary ever diverges from the mask-refine one
   "attributes-maskrefine.json", // the mask-refine students' own (expanded) attribute vocabulary
   "verify_report_maskrefine.json",
   "verify_report_maskrefine-cfg4.json",

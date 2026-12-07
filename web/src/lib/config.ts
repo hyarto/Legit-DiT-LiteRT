@@ -6,6 +6,8 @@
  * streams the asset from the GitHub pre-release.  Override with `?assets=<base>` in the
  * page URL or `VITE_ASSET_BASE` at build time (the file name is appended to the base).
  */
+import { currentModel } from "./model";
+
 const fromQuery =
   typeof location !== "undefined" ? new URLSearchParams(location.search).get("assets") : null;
 
@@ -67,13 +69,23 @@ export const RELEASE_PAGE = "https://github.com/hyarto/Legit-DiT-LiteRT/releases
 export const REPO_URL = "https://github.com/hyarto/Legit-DiT-LiteRT";
 
 /**
- * The mask-refine students (Feather Mix V2) are the only generation models: they are trained longer, draw better legs and work
- * with or without a silhouette (without one they are simply told `pose_present = 0`).  The old text-only "original" students are
- * retired from the app (their files may still sit in the release, but nothing here loads them any more).
+ * Generation models.  Both are mask-refine students (they work with or without a silhouette – without one they are simply told
+ * `pose_present = 0`) and share one attribute vocabulary and the same I/O, only the networks differ:
+ *   `maskrefine`  **Aspen**  61.1M params, ConvNeXt at 18x12, DiT blocks only at 9x6 (the original default)
+ *   `vinca`       **Vinca**  76.8M params (Oleander's dense student), DiT blocks at 18x12 *and* 9x6 – crisper hems / sock outlines
+ * The `Variant` value doubles as the `dit_variants` key in manifest.json (`<variant>` = 8-step file, `<variant>-cfg4` = 4-step file).
+ * The old text-only "original" students are retired from the app.  Which one is used is a user setting (lib/model.ts).
  */
-export type Variant = "maskrefine";
+export type Variant = "maskrefine" | "vinca";
+export const VARIANTS: Variant[] = ["maskrefine", "vinca"];
+export const MODEL_LABEL: Record<Variant, string> = { maskrefine: "Aspen", vinca: "Vinca" };
+export const MODEL_NOTE: Record<Variant, string> = {
+  maskrefine: "61M · lighter, faster (default)",
+  vinca: "77M · attention at two scales – crisper hems & socks, ~25% more compute",
+};
 export const DIT_FILE: Record<Variant, string> = {
   maskrefine: "legit-dit-maskrefine-cfg8.tflite",
+  vinca: "legit-dit-vinca-cfg8.tflite",
 };
 
 /** Latent -> image decoders.  TAEF2 (tiny, 5.7 MB; our distilled decoder, fine-tuned on Legit-DiT data) is the default; the FLUX.2 VAE (200 MB) is the high-quality option. */
@@ -86,15 +98,20 @@ export const DECODER_LABEL: Record<DecoderKind, string> = { taef2: "TAEF2-distil
 export const DEFAULT_DECODER: DecoderKind = "taef2";
 
 // ------------------------------------------------------------------ endless feed (Feather Mix V2 mask-refine students)
-/** 4-step distilled mask-refine student (cfg4): cheap previews for the feed. */
-export const FEED_MASK_DIT_FILE = "legit-dit-maskrefine-cfg4.tflite";
+/** 4-step distilled students (cfg4): cheap previews for the feed. */
+export const FEED_DIT_FILE: Record<Variant, string> = {
+  maskrefine: "legit-dit-maskrefine-cfg4.tflite",
+  vinca: "legit-dit-vinca-cfg4.tflite",
+};
+/** the Aspen feed file (what an older release always has – used to probe a base) */
+export const FEED_MASK_DIT_FILE = FEED_DIT_FILE.maskrefine;
 /** the mask-refine students' attribute vocabulary (larger than the retired original one) */
 export const MASK_ATTRIBUTES_FILE = "attributes-maskrefine.json";
 export const FEED_STEPS = 4;
 /** 8-step refinement when an image is opened: the cfg8 student (best), or cfg4 run for 8 steps (shares the feed weights). */
 export type HqKind = "cfg8" | "cfg4";
 export const HQ_STEPS = 8;
-export const HQ_FILES: Record<HqKind, string> = { cfg8: DIT_FILE.maskrefine, cfg4: FEED_MASK_DIT_FILE };
+export const HQ_FILES = (v: Variant): Record<HqKind, string> => ({ cfg8: DIT_FILE[v], cfg4: FEED_DIT_FILE[v] });
 
 /**
  * The feed has two guidance flavours, both on the mask-refine students:
@@ -104,10 +121,11 @@ export const HQ_FILES: Record<HqKind, string> = { cfg8: DIT_FILE.maskrefine, cfg
 export type FeedFlavor = "refine" | "mask";
 /** does every card carry a pose silhouette? */
 export const flavorMasked = (f: FeedFlavor) => f === "mask";
-export const feedFile = (_f?: FeedFlavor) => FEED_MASK_DIT_FILE;
-export const hqFile = (_f: FeedFlavor | undefined, k: HqKind) => HQ_FILES[k];
+/** `model` defaults to the user's current choice (lib/model.ts); long-lived objects (the feed engine) pass their own. */
+export const feedFile = (_f?: FeedFlavor, model: Variant = currentModel()) => FEED_DIT_FILE[model];
+export const hqFile = (_f: FeedFlavor | undefined, k: HqKind, model: Variant = currentModel()) => HQ_FILES(model)[k];
 /** `dit_variants` key of the feed's 4-step model (its one-hot sizes / vocabulary) */
-export const feedVariantKey = (_f?: FeedFlavor) => "maskrefine-cfg4";
+export const feedVariantKey = (_f?: FeedFlavor, model: Variant = currentModel()) => `${model}-cfg4`;
 
 /** `-b<N>` file of a model that is also shipped with a static batch size N (same weights, N independent samples per call; N=1 = the file itself). */
 export const batchName = (file: string, b: number) => (b > 1 ? file.replace(/\.tflite$/, `-b${b}.tflite`) : file);
@@ -125,3 +143,15 @@ export const PREFETCH_SCREENS_SMOOTH = 12;
 export const PREFETCH_SCREENS_SMOOTH_WASM = 3;
 export const prefetchScreens = (wasm: boolean, smooth: boolean) =>
   smooth ? (wasm ? PREFETCH_SCREENS_SMOOTH_WASM : PREFETCH_SCREENS_SMOOTH) : wasm ? PREFETCH_SCREENS_WASM : PREFETCH_SCREENS;
+
+/**
+ * Can this release run `model`?  Needs its 8-step and 4-step files, and the same vocabulary file the app booted with (Vinca's and
+ * Aspen's are byte-identical today; if that ever changes the release lists a separate file and the app hides the choice until
+ * it learns to load it).  Aspen is always offered (it is what every older release has).
+ */
+export function modelAvailable(m: { files: Record<string, unknown>; dit_variants?: Record<string, { attributes?: string }> } | null, model: Variant): boolean {
+  if (!m) return model === "maskrefine";
+  if (model === "maskrefine") return true;
+  const attr = m.dit_variants?.[model]?.attributes ?? MASK_ATTRIBUTES_FILE;
+  return !!m.files[DIT_FILE[model]] && !!m.files[FEED_DIT_FILE[model]] && attr === MASK_ATTRIBUTES_FILE;
+}
