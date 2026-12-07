@@ -62,7 +62,7 @@ HF 新增 `vinca/`:**Vinca**(Oleander 的稠密学生,76.8M 参数)的两个蒸�
 | 静态审计(b1 / b2 / b4) | 无需检查的算子、无 rank>4、无 int64、无动态 shape;922 / 930 个算子,与 Aspen 同一批 GPU delegate 支持集合 |
 | b2 / b4 vs b1(`docs/verify_report_batch_vinca.json`) | max abs 5.5e-6;槽位互换后输出不变(swap independence 0.0);CPU 吞吐 b2 1.12×、b4 1.21× |
 | 每样本激活峰值(manifest 的 `act_peak_bytes`) | 11.6 MB(b1 → b4 线性增长:46 MB) |
-| **浏览器**(Chromium + LiteRT.js,`?model=vinca`) | b1 / b2 / b4 的 Vinca DiT 与批量 TAEF2 解码器在 WebGPU 上均为 **`fully accelerated`**;Wasm 下 batch 4 与 batch 1 出图逐像素一致(最大差 1 个 8 位色阶) |
+| **浏览器**(Chromium + LiteRT.js,`?model=vinca`) | b1 / b2 / b4 的 Vinca DiT 与批量 TAEF2 解码器在 WebGPU 上均为 **`fully accelerated`**;Wasm 下 batch 4 与 batch 1 出图几乎一致(4 张卡里 3 张逐像素相同,另一张最大差 1 个 8 位色阶) |
 
 > 诚实声明:沙箱没有真实 GPU。WebGPU 这一项是在 SwiftShader 软件后端上看 LiteRT.js 的编译结论(“fully accelerated” = 整图被 delegate 接管),没有测到真实显卡上的速度;软件后端也跑不动 Vinca 的整条推理(沙箱内存不够,页面崩溃),所以数值正确性来自 CPU / Wasm 的对照,fp16 的依据是激活峰值远小于 fp16 上限。
 
