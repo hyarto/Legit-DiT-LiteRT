@@ -35,7 +35,7 @@ from legit_litert.runtime import TFLiteModel  # noqa: E402
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dist", type=Path, default=Path("dist"))
-    p.add_argument("--variant", choices=["original", "maskrefine", "original-cfg4", "maskrefine-cfg4"], default="original",
+    p.add_argument("--variant", choices=["original", "maskrefine", "original-cfg4", "maskrefine-cfg4", "vinca", "vinca-cfg4"], default="original",
                    help="*-cfg4 = 4-step distilled students (default --steps 4).  maskrefine* use their own vocabulary "
                         "(attributes-maskrefine.json) - the condition JSON must use that vocabulary")
     p.add_argument("--decoder", choices=["vae", "taef2"], default="vae")
@@ -58,7 +58,7 @@ def main(argv=None):
     l_oh = schema.onehot("local", labels.get("local", {}), io["local_onehot"][2])
 
     dit_file = {"original": "original-cfg8", "maskrefine": "maskrefine-cfg8", "original-cfg4": "original-cfg4",
-                "maskrefine-cfg4": "maskrefine-cfg4"}[a.variant]
+                "maskrefine-cfg4": "maskrefine-cfg4", "vinca": "vinca-cfg8", "vinca-cfg4": "vinca-cfg4"}[a.variant]
     dit = TFLiteModel(a.dist / f"{a.prefix}legit-dit-{dit_file}.tflite", a.threads)
     dec = TFLiteModel(a.dist / f"{a.prefix}legit-{a.decoder}-decoder.tflite", a.threads)
 
