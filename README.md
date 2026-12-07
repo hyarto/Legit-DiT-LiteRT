@@ -42,6 +42,45 @@ python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/legi
 GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-maskrefine-*.tflite dist/attributes-maskrefine.json dist/manifest.json   # 权重在前,manifest 最后
 ```
 
+## Vinca(新蒸馏架构,HF `vinca/`)
+
+HF 新增 `vinca/`:**Vinca**(Oleander 的稠密学生,76.8M 参数)的两个蒸馏——`vinca/cfg8.safetensors`(8 步,step 6400)和 `vinca/cfg4.safetensors`(4 步,step 4800,也可跑 8 步)。与 Aspen(61.1M)相比,**DiT 块不只在最低分辨率(9×6)**,在**中间分辨率(18×12)也有**(`widths 192/512/768`,`depths 2/1/6`,中间层 8 头 / MLP 1536),所以细节(裙摆、袜口轮廓)更利落,代价是约 25% 的算力。I/O、词表(`vinca/cache/attributes.json` 与 mask-refine 的**逐字节相同**,共用 `attributes-maskrefine.json`)、采样方式都与 Aspen 一样,所以网页引擎不用改接口。
+
+转换脚本的改动(`legit_litert/dit.py`、`scripts/convert.py`):中间分辨率 DiT 块走同一套 GPU 友好改写(split-half RoPE、拆开的 QKV / MLP、`1/√d` 并入 q 的 RoPE 表),各块的头数 / MLP 宽度 / `rope_theta` 从 checkpoint 与 config 推断;变体 `vinca`、`vinca-cfg4`;manifest 里每个文件带 `family`(`aspen` / `vinca`),网页的“Aspen / Vinca”选择读它。
+
+| 文件 | 说明 | 大小 |
+|---|---|---|
+| `legit-dit-vinca-cfg8.tflite` / `legit-dit-vinca-cfg4.tflite` | Vinca 8 步(Studio)/ 4 步(feed 与 8 步精修),batch 1 | 479 MB |
+| `legit-dit-vinca-cfg4-b2.tflite` / `-b4.tflite` | Vinca feed 模型的静态 batch 2 / 4(同一份权重,每次调用 N 个独立样本),网页的 batched feed 用 | 479 MB |
+
+**验证**(真实权重):
+
+| 对比 | 结果 |
+|---|---|
+| tflite(CPU) vs 原版 PyTorch,cfg8 / cfg4,有 / 无 pose(`docs/verify_report_vinca.json`) | max abs ≤ 8.6e-6 |
+| 卷积 / 线性输出的 fp32 峰值(fp16 上限 65504) | 18.9 |
+| 静态审计(b1 / b2 / b4) | 无需检查的算子、无 rank>4、无 int64、无动态 shape;922 / 930 个算子,与 Aspen 同一批 GPU delegate 支持集合 |
+| b2 / b4 vs b1(`docs/verify_report_batch_vinca.json`) | max abs 5.5e-6;槽位互换后输出不变(swap independence 0.0);CPU 吞吐 b2 1.12×、b4 1.21× |
+| 每样本激活峰值(manifest 的 `act_peak_bytes`) | 11.6 MB(b1 → b4 线性增长:46 MB) |
+| **浏览器**(Chromium + LiteRT.js,`?model=vinca`) | b1 / b2 / b4 的 Vinca DiT 与批量 TAEF2 解码器在 WebGPU 上均为 **`fully accelerated`**;Wasm 下 batch 4 与 batch 1 出图逐像素一致(最大差 1 个 8 位色阶) |
+
+> 诚实声明:沙箱没有真实 GPU。WebGPU 这一项是在 SwiftShader 软件后端上看 LiteRT.js 的编译结论(“fully accelerated” = 整图被 delegate 接管),没有测到真实显卡上的速度;软件后端也跑不动 Vinca 的整条推理(沙箱内存不够,页面崩溃),所以数值正确性来自 CPU / Wasm 的对照,fp16 的依据是激活峰值远小于 fp16 上限。
+
+网页:`?model=vinca`、Studio 卡片、Settings、feed 栏的 chip 都能切换;`api/asset.js` 的白名单已加入 b2 / b4 文件。
+
+```bash
+python -c "from pathlib import Path; from legit_litert import fetch as f; [f.download(r, Path('Legit-DiT'), force=True) for r in (*f.SMALL, 'vinca/cfg8.safetensors', 'vinca/cfg4.safetensors')]"
+# 先把 release 的 manifest.json 放进 dist/(--merge-manifest 会在它上面更新)
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants vinca vinca-cfg4 --no-download --merge-manifest
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants vinca-cfg4 --batch 2 4 --no-download --merge-manifest
+python scripts/verify.py --source Legit-DiT --out dist --variants vinca vinca-cfg4 --dit-only
+python scripts/verify_batch.py --single dist/legit-dit-vinca-cfg4.tflite --batched dist/legit-dit-vinca-cfg4-b2.tflite dist/legit-dit-vinca-cfg4-b4.tflite --out docs/verify_report_batch_vinca.json
+python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/legit-dit-vinca-cfg4-b*.tflite
+GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-vinca-cfg4-b2.tflite dist/legit-dit-vinca-cfg4-b4.tflite dist/verify_report_batch_vinca.json dist/manifest.json   # 权重在前,manifest 最后
+# 浏览器里 batch1 vs batch4 出图对照(需要 playwright-core 与本地资产目录)
+cd web && ASSET_DIR=<release files> node scripts/serve-local.mjs & PW_DIR=<playwright dir> node scripts/batch-test.mjs --mode parity --backend wasm --batch 4 --model vinca
+```
+
 ## 为了 GPU offload 做了什么
 
 GPU delegate 对 rank>4 张量、int64、gather、fp16 下的大数值都很敏感,所以不是直接 `litert_torch.convert(原模型)`,而是重写成**数学等价**的 GPU 友好版本(`legit_litert/dit.py`, `vae.py`, `ops.py`):
