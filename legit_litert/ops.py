@@ -36,10 +36,19 @@ class ChannelLayerNorm(nn.Module):
         return y * self.weight.view(1, -1, 1, 1) + self.bias.view(1, -1, 1, 1)
 
 
+# fp16 overflows at 65504, so ``d * d`` overflows once |d| >= 256.  The Vinca checkpoints (HF d79c39bf, after the
+# ten-epoch continuation) carry "massive activations" in the residual stream (|x| up to ~400 from bottleneck.0 on);
+# in fp16 the squared deviation became inf, the token's norm collapsed to 0 and the DiT output drifted by ~3 %
+# (rel. L2).  Squaring a 1/16-scaled deviation (a power of two, exact in fp32) and scaling the *reduced* variance
+# back up is mathematically identical but is safe up to |d| < 4096.
+_SQ_SCALE = 1.0 / 16.0
+
+
 def token_norm(x: torch.Tensor, eps: float) -> torch.Tensor:
     """LayerNorm over the last dim of a (B, N, C) tensor, no affine."""
     d = x - x.mean(dim=-1, keepdim=True)
-    var = (d * d).mean(dim=-1, keepdim=True)
+    ds = d * _SQ_SCALE
+    var = (ds * ds).mean(dim=-1, keepdim=True) * (1.0 / (_SQ_SCALE * _SQ_SCALE))
     return d * torch.rsqrt(var + eps)
 
 
