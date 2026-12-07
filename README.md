@@ -58,7 +58,7 @@ HF 新增 `vinca/`:**Vinca**(Oleander 的稠密学生,76.8M 参数)的两个蒸�
 | 对比 | 结果 |
 |---|---|
 | tflite(CPU) vs 原版 PyTorch,cfg8 / cfg4,有 / 无 pose(`docs/verify_report_vinca.json`) | max abs ≤ 8.6e-6 |
-| 卷积 / 线性输出的 fp32 峰值(fp16 上限 65504) | 18.9 |
+| 卷积 / 线性输出的 fp32 峰值(fp16 上限 65504) | 18.9(旧权重;新权重见下一节) |
 | 静态审计(b1 / b2 / b4) | 无需检查的算子、无 rank>4、无 int64、无动态 shape;922 / 930 个算子,与 Aspen 同一批 GPU delegate 支持集合 |
 | b2 / b4 vs b1(`docs/verify_report_batch_vinca.json`) | max abs 5.5e-6;槽位互换后输出不变(swap independence 0.0);CPU 吞吐 b2 1.12×、b4 1.21× |
 | 每样本激活峰值(manifest 的 `act_peak_bytes`) | 11.6 MB(b1 → b4 线性增长:46 MB) |
@@ -79,6 +79,40 @@ python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/legi
 GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-vinca-cfg4-b2.tflite dist/legit-dit-vinca-cfg4-b4.tflite dist/verify_report_batch_vinca.json dist/manifest.json   # 权重在前,manifest 最后
 # 浏览器里 batch1 vs batch4 出图对照(需要 playwright-core 与本地资产目录)
 cd web && ASSET_DIR=<release files> node scripts/serve-local.mjs & PW_DIR=<playwright dir> node scripts/batch-test.mjs --mode parity --backend wasm --batch 4 --model vinca
+```
+
+## Vinca 更新(HF `d79c39bf`,十个 epoch 续训后)
+
+HF 的 `vinca/` 在 `d79c39bf`(“Update Oleander and Vinca after the ten-epoch continuation”)里换了权重,架构 / 配置 / 词表都没变(`vinca/cfg8.safetensors` step 6400、`vinca/cfg4.safetensors` step 4800;checkpoint sha256 与 `vinca/manifest.json` 一致)。已重新转换并替换 pre-release `v0.1.0-pre` 里的 `legit-dit-vinca-cfg8.tflite`、`-cfg4.tflite`、`-cfg4-b2.tflite`、`-cfg4-b4.tflite`、`verify_report_vinca.json`、`verify_report_batch_vinca.json` 和 `manifest.json`(新增 `fp16_sim_vinca.json`;manifest 的 `models.vinca` 里记录了 `hf_revision` 与源 checkpoint 的 sha256)。网页按 sha256 缓存权重,用户下次打开会自动取新文件,前端不用改。
+
+**这次发现并修复的真问题(fp16)**:新权重的残差流里出现了“massive activations”(`bottleneck.0` 起 |x| 最大约 225 → 322 → 400),`token_norm` 里的 `d*d` 在 fp16 下一旦 |d| ≥ 256 就超过 65504 变成 inf,整个 token 的归一化输出被置 0。fp32 / CPU 完全看不出来(tflite vs PyTorch 仍是 1e-5),但 **fp16 模拟下 DiT 输出的相对 L2 误差是 3.1%,旧权重只有 0.10%**——WebGPU 默认走 fp16 的话会出图变差。逐层定位:误差恰好从第一个输入峰值超过 256 的块(`bottleneck.2`)开始。修法与 VAE GroupNorm 相同:平方前先乘 `1/16`(2 的幂,fp32 下精确),方差算完再乘回 `256`(`legit_litert/ops.py: token_norm`),数学上等价,上限放宽到 |d| < 4096。回归测试:`tests/test_fp16_norm.py`。
+
+| 对比(新权重) | 结果 |
+|---|---|
+| tflite(CPU) vs 原版 PyTorch,cfg8 / cfg4,有 / 无 pose(`docs/verify_report_vinca.json`) | max abs ≤ 1e-5 |
+| **fp16 模拟 DiT 输出 vs fp32**(`docs/fp16_sim_vinca.json`) | 修复前 rel L2 3.1%(cfg4)→ **修复后 0.12%**(cfg8 / cfg4,max abs 7.6e-3 / 6.3e-3,全有限) |
+| 卷积 / 线性输出的 fp32 峰值 | 84.4(旧权重 18.9;fp16 上限 65504) |
+| 静态审计(b1 / b2 / b4) | 无需检查的算子、无 rank>4、无 int64、无动态 shape;算子 954 / 962(原 922 / 930,多出来的是 `token_norm` 的 MUL) |
+| b2 / b4 vs b1(`docs/verify_report_batch_vinca.json`) | max abs **0.0**;槽位互换后不变(0.0);CPU 吞吐 b2 1.06×、b4 1.22× |
+| 每样本激活峰值 | 11.6 MB(b4:46 MB) |
+| release 回读 | 四个文件按 manifest 的 sha256 / 字节数逐个校验一致 |
+| 端到端(官方示例属性 + 官方 pose mask,seed 42,TAEF2 解码) | `docs/vinca-update-compare.png`:mask · 官方 Oleander 24 · 官方 Vinca 8 · **本项目 cfg8** · 官方 Vinca 4 · **本项目 cfg4**。官方图由 CUDA 随机数生成,只比较语义(牛仔迷你裙 / 白袜 / 白运动鞋) |
+
+![mask · Oleander 24 · Vinca 8 · ours cfg8 · Vinca 4 · ours cfg4](docs/vinca-update-compare.png)
+
+> 诚实声明:沙箱没有 GPU,所以 fp16 的依据仍是 CPU 上的 fp16 模拟(PyTorch half),不是真实 WebGPU 的实测;这次 **没有** 重新转换 Aspen / original 的文件(它们的残差流峰值远低于 256,fp16 模拟本来就正常),但共享的 `token_norm` 已改,之后重新转换它们也会带上这个修复(fp32 结果不变)。浏览器里 b1 / b2 / b4 的 “fully accelerated” 编译结论沿用上一版 Vinca(同一图结构,仅多了 MUL),这次没有重跑。
+
+重新转换并替换 release(令牌只放环境变量):
+
+```bash
+python -c "from pathlib import Path; from legit_litert import fetch as f; [f.download(r, Path('Legit-DiT'), force=True) for r in (*f.SMALL, 'vinca/cfg8.safetensors', 'vinca/cfg4.safetensors')]"
+# 先把 release 的 manifest.json 放进 dist/
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants vinca vinca-cfg4 --no-download --merge-manifest
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants vinca-cfg4 --batch 2 4 --no-download --merge-manifest
+python scripts/verify.py --source Legit-DiT --out dist --variants vinca vinca-cfg4 --dit-only
+python scripts/verify_batch.py --single dist/legit-dit-vinca-cfg4.tflite --batched dist/legit-dit-vinca-cfg4-b2.tflite dist/legit-dit-vinca-cfg4-b4.tflite --out dist/verify_report_batch_vinca.json
+python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/legit-dit-vinca-*.tflite
+GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-vinca-cfg4.tflite dist/legit-dit-vinca-cfg8.tflite dist/legit-dit-vinca-cfg4-b2.tflite dist/legit-dit-vinca-cfg4-b4.tflite dist/verify_report_vinca.json dist/verify_report_batch_vinca.json dist/manifest.json   # 权重在前,manifest 最后
 ```
 
 ## 为了 GPU offload 做了什么

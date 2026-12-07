@@ -3,13 +3,13 @@
   "file": "legit-dit-vinca-cfg4.tflite",
   "cpu": {
    "batch": 1,
-   "ms_per_call": 95.55855500002508,
-   "ms_per_sample": 95.55855500002508
+   "ms_per_call": 97.08090300000549,
+   "ms_per_sample": 97.08090300000549
   },
   "memory": {
    "peak": 11590420,
    "biggest_tensor": 2654208,
-   "ops": 925
+   "ops": 957
   }
  },
  "batched": [
@@ -18,23 +18,23 @@
    "parity": {
     "batch": 2,
     "max_abs_per_slot": [
-     5.0067901611328125e-06,
-     5.364418029785156e-06
+     0.0,
+     0.0
     ],
-    "max_abs": 5.364418029785156e-06,
-    "ref_absmean": 0.8085399568080902,
+    "max_abs": 0.0,
+    "ref_absmean": 0.9259046018123627,
     "swap_independence_max_abs": 0.0
    },
    "cpu": {
     "batch": 2,
-    "ms_per_call": 170.4072690000089,
-    "ms_per_sample": 85.20363450000445,
-    "speedup_vs_b1": 1.1215314412440949
+    "ms_per_call": 182.5398700000278,
+    "ms_per_sample": 91.2699350000139,
+    "speedup_vs_b1": 1.0636679318330917
    },
    "memory": {
     "peak": 23180840,
     "biggest_tensor": 5308416,
-    "ops": 933
+    "ops": 965
    }
   },
   {
@@ -42,25 +42,25 @@
    "parity": {
     "batch": 4,
     "max_abs_per_slot": [
-     5.245208740234375e-06,
-     5.4836273193359375e-06,
+     0.0,
+     0.0,
      0.0,
      0.0
     ],
-    "max_abs": 5.4836273193359375e-06,
-    "ref_absmean": 0.7877621427178383,
+    "max_abs": 0.0,
+    "ref_absmean": 0.8928433954715729,
     "swap_independence_max_abs": 0.0
    },
    "cpu": {
     "batch": 4,
-    "ms_per_call": 315.7948200000078,
-    "ms_per_sample": 78.94870500000195,
-    "speedup_vs_b1": 1.2103878714669571
+    "ms_per_call": 319.1525070000125,
+    "ms_per_sample": 79.78812675000313,
+    "speedup_vs_b1": 1.2167337040533
    },
    "memory": {
     "peak": 46361680,
     "biggest_tensor": 10616832,
-    "ops": 933
+    "ops": 965
    }
   }
  ]
