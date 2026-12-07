@@ -400,7 +400,9 @@ function Card({ it, p, menu, onMenu, onRate, onOpen }: {
         else if (e.key === "d" || e.key === "D") onRate(-1);
       }}
       className={`group absolute left-0 top-0 select-none overflow-hidden rounded-2xl bg-zinc-900 text-left outline-none ring-1 transition-[scale,opacity,filter] duration-200 ${ready ? "cursor-zoom-in hover:scale-[1.015] active:scale-[0.97]" : ""} focus-visible:ring-2 focus-visible:ring-fuchsia-400 [-webkit-touch-callout:none] [-webkit-user-select:none] ${it.rating === 1 ? "ring-fuchsia-400/60" : "ring-white/5"} ${it.rating === -1 ? "opacity-45 saturate-50" : ""}`}
-      style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: p.w, height: p.h }}
+      // position via the individual `translate` property (applied *before* `scale`), not `transform`: with `transform`, the hover/active `scale`
+      // would also multiply the x/y offset, so cards far from the top-left drifted right/down much more than the ones near it
+      style={{ translate: `${p.x}px ${p.y}px`, width: p.w, height: p.h }}
     >
       {url ? (
         // `Crossfade` decodes the new picture (8-step) off-screen and fades it in over the old one – no flash on upgrade
