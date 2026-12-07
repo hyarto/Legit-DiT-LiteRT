@@ -17,19 +17,26 @@ TINY_DIT = dict(
     model=dict(widths=[32, 64, 96], depths=[1, 2, 2], cond_dim=64, heads=3, mlp_hidden=128,
                step_conditioning=True),
 )
+# Vinca-style architecture: DiT blocks (own head count / MLP width) at the middle resolution + rope_theta 100
+TINY_VINCA = dict(
+    image_size=[288, 192], latent_shape=[32, 36, 24], mask_size=[144, 96],
+    model=dict(widths=[32, 64, 96], depths=[1, 1, 2], cond_dim=64, heads=3, mlp_hidden=128,
+               middle_heads=4, middle_mlp_hidden=96, rope_theta=100.0, step_conditioning=True),
+)
 TINY_GLOBAL = [4, 9]
 TINY_LOCAL = [5, 11, 7, 3, 4, 6]
 TINY_FEAT = 48
 
 
-def make_tiny_dit(path, original_root, seed: int = 0, noise: float = 0.08):
+def make_tiny_dit(path, original_root, seed: int = 0, noise: float = 0.08, config: dict | None = None):
     """Random PoseQwQDiT -> safetensors in the released ``qwq-high-inference-v1`` layout."""
     from .reference import _import_original
 
     ModelConfig, PoseQwQDiT = _import_original(original_root)
     g = torch.Generator().manual_seed(seed)
+    config = config or TINY_DIT
     mc = ModelConfig(in_channels=32, **{k: (tuple(v) if isinstance(v, list) else v)
-                                         for k, v in TINY_DIT["model"].items()})
+                                         for k, v in config["model"].items()})
     groups = {"global": [torch.randn(n, TINY_FEAT, generator=g) for n in TINY_GLOBAL],
               "local": [torch.randn(n, TINY_FEAT, generator=g) for n in TINY_LOCAL]}
     model = PoseQwQDiT(mc, TINY_GLOBAL, TINY_LOCAL, (groups, TINY_FEAT))
@@ -39,7 +46,7 @@ def make_tiny_dit(path, original_root, seed: int = 0, noise: float = 0.08):
             if name.endswith(("q_norm.weight", "k_norm.weight", "output_norm.weight")):
                 p.add_(1.0)
     sd = {k: v.detach().contiguous() for k, v in model.state_dict().items()}
-    run = {"config": TINY_DIT, "schema": "tiny", "semantic_sha256": "tiny", "bn_sha256": "tiny",
+    run = {"config": config, "schema": "tiny", "semantic_sha256": "tiny", "bn_sha256": "tiny",
            "distillation": {"stage": 8, "sampling_steps": [8], "guidance": 3.0, "pose_guidance": 1.5,
                             "trajectory": {"shift": 3.0}}}
     path = Path(path)

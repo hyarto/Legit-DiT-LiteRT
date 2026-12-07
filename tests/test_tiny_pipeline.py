@@ -23,6 +23,37 @@ def tiny(tmp_path_factory):
     return ckpt, vae, tfl, outs
 
 
+@pytest.fixture(scope="module")
+def tiny_vinca(tmp_path_factory):
+    """Vinca-style student: DiT blocks at the middle resolution, own heads / MLP width, rope_theta 100."""
+    from legit_litert.convert import convert_dit
+    from legit_litert.tiny import TINY_VINCA, make_tiny_dit
+
+    d = tmp_path_factory.mktemp("tiny_vinca")
+    ckpt = make_tiny_dit(d / "vinca.safetensors", ROOT, seed=5, config=TINY_VINCA)
+    return ckpt, convert_dit(ckpt, d / "vinca.tflite")
+
+
+def test_vinca_matches_original(tiny_vinca):
+    from legit_litert.dit import LegitDiTStep, read_checkpoint
+    from legit_litert.verify import verify_dit
+
+    ckpt, tfl = tiny_vinca
+    sd, run, _ = read_checkpoint(ckpt)
+    assert LegitDiTStep.from_state(sd, run).spec.has_middle_dit
+    rep = verify_dit(ckpt, tfl, ROOT)
+    for c in rep["cases"]:
+        assert c["torch_gpu_friendly_vs_original"]["max_abs"] < 1e-4
+        assert c["tflite_vs_original"]["max_abs"] < 1e-3
+
+
+def test_vinca_gpu_audit_clean(tiny_vinca):
+    from legit_litert.audit import audit
+
+    r = audit(str(tiny_vinca[1]))
+    assert not r["ops_to_check"] and not r["n_rank_gt4"] and not r["wide_dtype"] and not r["dynamic_shape"]
+
+
 def test_dit_matches_original(tiny):
     from legit_litert.verify import verify_dit
 

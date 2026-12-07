@@ -38,15 +38,35 @@ VARIANTS = {
     "original-cfg4": ("cfg4.safetensors", "legit-dit-original-cfg4"),
     # Feather Mix V2 students (expanded attribute vocabulary, see MASK_VARIANTS) - feed "mask guidance" mode
     "maskrefine-cfg4": ("mask-refine/cfg4.safetensors", "legit-dit-maskrefine-cfg4"),
+    # Vinca (Oleander's dense student: DiT blocks at the middle resolution too; 76.8M params) - same I/O as mask-refine
+    "vinca": ("vinca/cfg8.safetensors", "legit-dit-vinca-cfg8"),
+    "vinca-cfg4": ("vinca/cfg4.safetensors", "legit-dit-vinca-cfg4"),
 }
-DEFAULT_VARIANTS = ["original", "maskrefine"]  # cfg4 is opt-in:  --variants original-cfg4 maskrefine-cfg4
+DEFAULT_VARIANTS = ["original", "maskrefine"]  # cfg4 is opt-in:  --variants original-cfg4 maskrefine-cfg4 vinca vinca-cfg4
 # number of sampling steps each variant is meant to be run with (the web demo reads this from the manifest)
-VARIANT_STEPS = {"original": 8, "maskrefine": 8, "original-cfg4": 4, "maskrefine-cfg4": 4}
+VARIANT_STEPS = {"original": 8, "maskrefine": 8, "original-cfg4": 4, "maskrefine-cfg4": 4, "vinca": 8, "vinca-cfg4": 4}
+# model family of each variant (the web demo's "Aspen / Vinca" choice reads this from the manifest)
+VARIANT_FAMILY = {"original": "original", "maskrefine": "aspen", "original-cfg4": "original", "maskrefine-cfg4": "aspen",
+                  "vinca": "vinca", "vinca-cfg4": "vinca"}
 # The mask-refine (Feather Mix V2) students ship their own, larger attribute vocabulary (mask-refine/cache/attributes.json):
 # the one-hot sizes differ from the original students, so the web demo needs a separate attributes file + I/O spec.
-MASK_VARIANTS = {"maskrefine", "maskrefine-cfg4"}
+MASK_VARIANTS = {"maskrefine", "maskrefine-cfg4", "vinca", "vinca-cfg4"}
 MASK_ATTRIBUTES_SRC = "mask-refine/cache/attributes.json"
 MASK_ATTRIBUTES_OUT = "attributes-maskrefine.json"
+
+
+VINCA_ATTRIBUTES_SRC = "vinca/cache/attributes.json"
+VINCA_ATTRIBUTES_OUT = "attributes-vinca.json"
+
+
+def attributes_out(variant, source: Path) -> str:
+    """Vocabulary file a variant uses.  Vinca ships its own ``cache/attributes.json``; while it is byte-identical to the
+    mask-refine one (true so far) both families share ``attributes-maskrefine.json`` - otherwise Vinca gets its own file."""
+    if variant.startswith("vinca"):
+        a, b = source / VINCA_ATTRIBUTES_SRC, source / MASK_ATTRIBUTES_SRC
+        if a.exists() and b.exists() and a.read_bytes() != b.read_bytes():
+            return VINCA_ATTRIBUTES_OUT
+    return MASK_ATTRIBUTES_OUT
 
 
 def sha256(path, block=1 << 20):
@@ -105,12 +125,14 @@ def main(argv=None):
     a.out.mkdir(parents=True, exist_ok=True)
     prefix = "tiny-" if a.tiny else ""
     if a.tiny:
-        from legit_litert.tiny import make_tiny_dit, make_tiny_vae
+        from legit_litert.tiny import TINY_VINCA, make_tiny_dit, make_tiny_vae
         fetch.fetch(a.source, what=())
         src = a.out / "_tiny_src"
         ckpt = {"original": make_tiny_dit(src / "cfg8.safetensors", a.source, seed=1),
                 "maskrefine": make_tiny_dit(src / "mask-refine" / "cfg8.safetensors", a.source, seed=2),
-                "maskrefine-cfg4": make_tiny_dit(src / "mask-refine" / "cfg4.safetensors", a.source, seed=3)}
+                "maskrefine-cfg4": make_tiny_dit(src / "mask-refine" / "cfg4.safetensors", a.source, seed=3),
+                "vinca": make_tiny_dit(src / "vinca" / "cfg8.safetensors", a.source, seed=4, config=TINY_VINCA),
+                "vinca-cfg4": make_tiny_dit(src / "vinca" / "cfg4.safetensors", a.source, seed=5, config=TINY_VINCA)}
         vae_dir = make_tiny_vae(src / "vae")
         schema_path = None
     else:
@@ -143,17 +165,17 @@ def main(argv=None):
                 for f in files:
                     manifest["files"][f.name] = {"kind": "dit", "variant": v, "bytes": f.stat().st_size,
                                                  "sha256": sha256(f), "checkpoint_step": md.get("checkpoint_step"),
-                                                 "steps": VARIANT_STEPS[v]}
+                                                 "steps": VARIANT_STEPS[v], "family": VARIANT_FAMILY[v]}
                     if B > 1:
                         manifest["files"][f.name]["batch"] = B
                     if v in MASK_VARIANTS:
-                        manifest["files"][f.name]["attributes"] = MASK_ATTRIBUTES_OUT
+                        manifest["files"][f.name]["attributes"] = attributes_out(v, a.source)
                 if B > 1:
                     continue   # the I/O spec below is per-sample; a batched file only adds a leading dimension
                 io = dit_io(spec)
                 if v in MASK_VARIANTS:
                     # own vocabulary -> own I/O spec; the top-level "dit" keeps describing the original students
-                    io["attributes"] = MASK_ATTRIBUTES_OUT
+                    io["attributes"] = attributes_out(v, a.source)
                     manifest.setdefault("dit_variants", {})[v] = io
                     manifest.setdefault("dit", io)
                 else:
@@ -211,6 +233,10 @@ def main(argv=None):
     mask_schema = a.source / MASK_ATTRIBUTES_SRC
     if not a.tiny and any(v in MASK_VARIANTS for v in a.variants) and mask_schema.exists():
         shutil.copy(mask_schema, a.out / MASK_ATTRIBUTES_OUT)   # the vocabulary lives in that file, not in the manifest
+    vinca_schema = a.source / VINCA_ATTRIBUTES_SRC
+    if not a.tiny and any(v.startswith("vinca") for v in a.variants) and vinca_schema.exists() \
+            and any(attributes_out(v, a.source) == VINCA_ATTRIBUTES_OUT for v in a.variants):
+        shutil.copy(vinca_schema, a.out / VINCA_ATTRIBUTES_OUT)
     (a.out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     print(f"done in {time.time() - t0:.0f}s ->", a.out)
 

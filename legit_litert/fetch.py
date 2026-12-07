@@ -14,7 +14,11 @@ into ``--dest`` (default ``./Legit-DiT``) keeping the repo layout:
       vae/{config.json,diffusion_pytorch_model.safetensors}
       cache/attributes.json              attribute vocabulary
       configs/student.json
-      qwq_dit/model.py, qwq_high/model.py  (reference PyTorch code, parity tests only)
+      vinca/cfg8.safetensors             Vinca (middle-resolution DiT blocks, 76.8M), CFG 8 / 8-step student
+      vinca/cfg4.safetensors             Vinca CFG 4 / 4-step student
+      vinca/cache/attributes.json        Vinca vocabulary (identical to mask-refine's at the time of writing)
+      vinca/configs/student.json
+      qwq_dit/model.py, qwq_high/model.py, qwq_high/student_capacity.py  (reference PyTorch code, parity tests only)
 """
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ SMALL = [
     "qwq_dit/model.py",
     "qwq_high/__init__.py",
     "qwq_high/model.py",
+    "qwq_high/student_capacity.py",
     "condition.example.json",
     "mask-refine/configs/student.json",
     "mask-refine/cache/attributes.json",
@@ -43,12 +48,17 @@ SMALL = [
     "mask-refine/leg-mask/generate_mask.py",
     "mask-refine/leg-mask/leg_rig.py",
     "mask-refine/leg-mask/requirements.txt",
+    "vinca/configs/student.json",
+    "vinca/cache/attributes.json",
+    "vinca/manifest.json",
 ]
 WEIGHTS = {
     "original": "cfg8.safetensors",
     "mask-refine": "mask-refine/cfg8.safetensors",
     "mask-refine-cfg4": "mask-refine/cfg4.safetensors",
     "original-cfg4": "cfg4.safetensors",
+    "vinca": "vinca/cfg8.safetensors",
+    "vinca-cfg4": "vinca/cfg4.safetensors",
     "vae": "vae/diffusion_pytorch_model.safetensors",
 }
 

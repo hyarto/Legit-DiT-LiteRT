@@ -15,6 +15,11 @@ computes, but
 * ``+1`` of adaLN scale, ``sqrt(.5)`` of the skip connections are folded into weights,
 * everything is NCHW rank<=4 with 1x1 convs; the converter turns that into NHWC.
 
+The *Vinca* students (``middle_heads`` in the config) additionally run DiT blocks (self-attention over the attribute
+tokens + the 18x12 grid) at the middle resolution instead of ConvNeXt blocks, with their own attribute-token table
+(``middle_local_projection``, folded into a constant like the bottleneck one) and ``rope_theta`` 100; both are handled
+here with the same tricks (split-half RoPE, folded scale, one-hot inputs), so the graph is still rank<=4 / GPU friendly.
+
 ``LegitDiTStep.from_checkpoint`` builds the module straight from the released
 ``*.safetensors`` (sizes are inferred from tensor shapes, so a tiny
 random checkpoint with the same layout works too).
@@ -52,10 +57,25 @@ class DiTSpec:
     local_pad: int = 0
     time_dim: int = 256
     meta: dict = field(default_factory=dict)
+    rope_theta: float = 10000.0
+    middle_heads: int | None = None          # set -> DiT blocks (not ConvNeXt) at the middle resolution (Vinca)
+    middle_mlp_hidden: int | None = None
 
     @property
     def head_dim(self):
         return self.widths[2] // self.heads
+
+    @property
+    def has_middle_dit(self):
+        return self.middle_heads is not None
+
+    @property
+    def middle_head_dim(self):
+        return self.widths[1] // self.middle_heads
+
+    @property
+    def middle_grid(self):
+        return self.latent_hw[0] // 2, self.latent_hw[1] // 2
 
     @property
     def token_grid(self):
@@ -77,9 +97,15 @@ class DiTSpec:
         gp = sd["conditions.global_basis"].shape[1] if "conditions.global_basis" in sd else max(gs)
         lp = sd["conditions.local_basis"].shape[1] if "conditions.local_basis" in sd else max(ls)
         c, h, w = cfg["latent_shape"]
+        for k in sd:
+            if k.startswith(("attribute_ple.", "bottleneck.0.moe.")) or ".moe." in k:
+                raise ValueError(f"Unsupported capacity extension in checkpoint ({k}); only dense students are supported")
+        mh, mm = m.get("middle_heads"), m.get("middle_mlp_hidden")
+        if (mh is None) != (mm is None):
+            raise ValueError("middle_heads and middle_mlp_hidden must be set together")
         return cls(c, (h, w), tuple(cfg["mask_size"]), tuple(m["widths"]), tuple(m["depths"]),
                    m["cond_dim"], m["heads"], m["mlp_hidden"], gs, ls, gp, lp,
-                   meta=run)
+                   meta=run, rope_theta=float(m.get("rope_theta", 10000.0)), middle_heads=mh, middle_mlp_hidden=mm)
 
 
 def read_checkpoint(path):
@@ -185,6 +211,28 @@ class PosePyramidG(nn.Module):
         return enc, (self.up_middle(middle) * active, self.up_high(features) * active)
 
 
+def rope_tables(grid, prefix, head_dim, theta):
+    """(cos_q, sin_q, cos_k, sin_k), each (1,1,prefix+gh*gw,head_dim/2); the 1/sqrt(d) attention scale lives in q."""
+    gh, gw = grid
+    inv = theta ** (-torch.arange(0, head_dim // 2, 2, dtype=torch.float32) / (head_dim // 2))
+    rows = torch.arange(gh).repeat_interleave(gw)
+    cols = torch.arange(gw).repeat(gh)
+    ang = torch.cat((rows[:, None] * inv, cols[:, None] * inv), dim=-1)
+    ang = F.pad(ang, (0, 0, prefix, 0))
+    cos, sin = ang.cos()[None, None], ang.sin()[None, None]
+    s = head_dim ** -0.5
+    return cos * s, sin * s, cos, sin
+
+
+def run_stage(blocks, x, attrs, cond, rope, bs):
+    """DiT blocks over [attribute tokens ; grid tokens] of an NCHW map; returns the NCHW map."""
+    _, c, h, w = x.shape
+    tokens = torch.cat((attrs, x.reshape(bs, c, h * w).transpose(1, 2)), dim=1)
+    for blk in blocks:
+        tokens = blk(tokens, cond, rope)
+    return tokens[:, attrs.shape[1]:].transpose(1, 2).reshape(bs, c, h, w)
+
+
 # -------------------------------------------------------------------------- model
 class LegitDiTStep(nn.Module):
     """One velocity evaluation of a distilled student.  All tensors are NCHW here."""
@@ -205,30 +253,35 @@ class LegitDiTStep(nn.Module):
         self.input = nn.Conv2d(spec.in_channels, high, 3, padding=1)
         self.enc_high = nn.ModuleList(ConvNeXtG(high, D, gelu_approx) for _ in range(dh))
         self.down_high = nn.Conv2d(high, middle, 2, stride=2)
-        self.enc_middle = nn.ModuleList(ConvNeXtG(middle, D, gelu_approx) for _ in range(dm))
+        if spec.has_middle_dit:
+            self.enc_middle = nn.ModuleList(DiTBlockG(middle, spec.middle_heads, D, spec.middle_mlp_hidden, batch)
+                                            for _ in range(dm))
+            self.register_buffer("attr_table_mid", torch.zeros(len(spec.local_sizes), spec.local_pad, middle))
+        else:
+            self.enc_middle = nn.ModuleList(ConvNeXtG(middle, D, gelu_approx) for _ in range(dm))
         self.down_middle = nn.Conv2d(middle, low, 2, stride=2)
         self.bottleneck = nn.ModuleList(DiTBlockG(low, spec.heads, D, spec.mlp_hidden, batch)
                                         for _ in range(spec.depths[2]))
         self.up_middle = UpsampleG(low, middle)
-        self.dec_middle = nn.ModuleList(ConvNeXtG(middle, D, gelu_approx) for _ in range(dm))
+        if spec.has_middle_dit:
+            self.dec_middle = nn.ModuleList(DiTBlockG(middle, spec.middle_heads, D, spec.middle_mlp_hidden, batch)
+                                            for _ in range(dm))
+        else:
+            self.dec_middle = nn.ModuleList(ConvNeXtG(middle, D, gelu_approx) for _ in range(dm))
         self.up_high = UpsampleG(middle, high)
         self.dec_high = nn.ModuleList(ConvNeXtG(high, D, gelu_approx) for _ in range(dh))
         self.output_norm = ChannelLayerNorm(high, 1e-6)
         self.output = nn.Conv2d(high, spec.in_channels, 3, padding=1)
 
         # constant RoPE tables (attribute tokens first, then the spatial grid)
-        gh, gw = spec.token_grid
         prefix = len(spec.local_sizes)
-        hd = spec.head_dim
-        inv = 10000 ** (-torch.arange(0, hd // 2, 2, dtype=torch.float32) / (hd // 2))
-        rows = torch.arange(gh).repeat_interleave(gw)
-        cols = torch.arange(gw).repeat(gh)
-        ang = torch.cat((rows[:, None] * inv, cols[:, None] * inv), dim=-1)
-        ang = F.pad(ang, (0, 0, prefix, 0))
-        cos, sin = ang.cos()[None, None], ang.sin()[None, None]
-        s = hd ** -0.5
-        for name, val in (("cos_q", cos * s), ("sin_q", sin * s), ("cos_k", cos), ("sin_k", sin)):
+        for name, val in zip(("cos_q", "sin_q", "cos_k", "sin_k"),
+                             rope_tables(spec.token_grid, prefix, spec.head_dim, spec.rope_theta)):
             self.register_buffer(name, val.contiguous(), persistent=False)
+        if spec.has_middle_dit:     # one table shared by the encoder and decoder middle stage
+            for name, val in zip(("mcos_q", "msin_q", "mcos_k", "msin_k"),
+                                 rope_tables(spec.middle_grid, prefix, spec.middle_head_dim, spec.rope_theta)):
+                self.register_buffer(name, val.contiguous(), persistent=False)
 
     # ------------------------------------------------------------------ forward
     def forward(self, x, time_feat, step_feat, global_onehot, local_onehot, pose_mask, pose_present):
@@ -247,8 +300,13 @@ class LegitDiTStep(nn.Module):
         for blk in self.enc_high:
             high = blk(high, cond)
         middle = self.down_high(high) + pose_enc[1]
-        for blk in self.enc_middle:
-            middle = blk(middle, cond)
+        if self.spec.has_middle_dit:
+            mattrs = torch.matmul(local_onehot.transpose(0, 1), self.attr_table_mid).transpose(0, 1)  # (B,Fl,middle)
+            mrope = (self.mcos_q, self.msin_q, self.mcos_k, self.msin_k)
+            middle = run_stage(self.enc_middle, middle, mattrs, cond, mrope, bs)
+        else:
+            for blk in self.enc_middle:
+                middle = blk(middle, cond)
         low = self.down_middle(middle) + pose_enc[2]
         _, c, h, w = low.shape
         tokens = torch.cat((attrs, low.reshape(bs, c, h * w).transpose(1, 2)), dim=1)
@@ -258,8 +316,11 @@ class LegitDiTStep(nn.Module):
         n_attr = attrs.shape[1]
         low = tokens[:, n_attr:].transpose(1, 2).reshape(bs, c, h, w)
         y = self.up_middle(low, middle) + pose_dec[0]
-        for blk in self.dec_middle:
-            y = blk(y, cond)
+        if self.spec.has_middle_dit:
+            y = run_stage(self.dec_middle, y, mattrs, cond, mrope, bs)
+        else:
+            for blk in self.dec_middle:
+                y = blk(y, cond)
         y = self.up_high(y, high) + pose_dec[1]
         for blk in self.dec_high:
             y = blk(y, cond)
@@ -329,6 +390,12 @@ def convert_state_dict(sd: dict, spec: DiTSpec) -> dict:
     for i, size in enumerate(spec.local_sizes):
         table[i, :size] = field_table("local", i, size) @ Wp.T + bp
     out["attr_table"] = table
+    if spec.has_middle_dit:
+        Wm, bm = sd["conditions.middle_local_projection.weight"], sd["conditions.middle_local_projection.bias"]
+        mtable = torch.zeros(len(spec.local_sizes), spec.local_pad, middle)
+        for i, size in enumerate(spec.local_sizes):
+            mtable[i, :size] = field_table("local", i, size) @ Wm.T + bm
+        out["attr_table_mid"] = mtable
 
     for k, v in sd.items():
         if k.startswith(("pose.", "input.", "down_high.", "down_middle.", "output_norm.", "output.")):
@@ -336,8 +403,9 @@ def convert_state_dict(sd: dict, spec: DiTSpec) -> dict:
         if k.endswith(("up.weight", "up.bias")) and k.startswith(("up_middle.", "up_high.")):
             out[k] = v
 
-    stages = (("enc_high", high, spec.depths[0]), ("enc_middle", middle, spec.depths[1]),
-              ("dec_middle", middle, spec.depths[1]), ("dec_high", high, spec.depths[0]))
+    stages = [("enc_high", high, spec.depths[0]), ("dec_high", high, spec.depths[0])]
+    if not spec.has_middle_dit:
+        stages += [("enc_middle", middle, spec.depths[1]), ("dec_middle", middle, spec.depths[1])]
     for name, width, depth in stages:
         for i in range(depth):
             p = f"{name}.{i}"
@@ -358,19 +426,21 @@ def convert_state_dict(sd: dict, spec: DiTSpec) -> dict:
         out[f"{up}.fuse.weight"] = w
         out[f"{up}.fuse.bias"] = sd[f"{up}.fuse.bias"]
 
-    perm = _even_odd_perm(spec.heads, spec.head_dim)
-    head_perm = perm[:spec.head_dim]          # head 0 -> permutation inside one head
-    for i in range(spec.depths[2]):
-        p = f"bottleneck.{i}"
+    blocks = [(f"bottleneck.{i}", low, spec.heads, spec.mlp_hidden) for i in range(spec.depths[2])]
+    if spec.has_middle_dit:
+        for name in ("enc_middle", "dec_middle"):
+            blocks += [(f"{name}.{i}", middle, spec.middle_heads, spec.middle_mlp_hidden) for i in range(spec.depths[1])]
+    for p, C, heads, mh in blocks:
+        hd = C // heads
+        perm = _even_odd_perm(heads, hd)
+        head_perm = perm[:hd]                  # head 0 -> permutation inside one head
         w, b = sd[f"{p}.qkv.weight"], sd[f"{p}.qkv.bias"]
-        C = low
         out[f"{p}.q_proj.weight"], out[f"{p}.q_proj.bias"] = w[:C][perm], b[:C][perm]
         out[f"{p}.k_proj.weight"], out[f"{p}.k_proj.bias"] = w[C:2 * C][perm], b[C:2 * C][perm]
         out[f"{p}.v_proj.weight"], out[f"{p}.v_proj.bias"] = w[2 * C:], b[2 * C:]
         out[f"{p}.q_norm_w"] = sd[f"{p}.q_norm.weight"][head_perm]
         out[f"{p}.k_norm_w"] = sd[f"{p}.k_norm.weight"][head_perm]
         out[f"{p}.project.weight"], out[f"{p}.project.bias"] = sd[f"{p}.project.weight"], sd[f"{p}.project.bias"]
-        mh = spec.mlp_hidden
         mw, mb = sd[f"{p}.mlp_in.weight"], sd[f"{p}.mlp_in.bias"]
         out[f"{p}.gate_proj.weight"], out[f"{p}.gate_proj.bias"] = mw[:mh], mb[:mh]
         out[f"{p}.value_proj.weight"], out[f"{p}.value_proj.bias"] = mw[mh:], mb[mh:]
