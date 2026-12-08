@@ -339,6 +339,15 @@ python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/*.tf
 
 权重从 GitHub pre-release 拉取。设置(⚙)里可选 **Auto**(先走同源 `/api/asset`,慢或不通再换 ghproxy 镜像)、**ghproxy**(公共 GitHub 镜像,国内通常更快;可测速、可指定镜像、可填自定义镜像前缀)、**Vercel**。所有来源都用 `manifest.json` 里的 sha256 校验,镜像返回错误/过期字节只会换下一个源。URL 参数:`?source=auto|vercel|ghproxy`、`?ghproxy=https://my-mirror`。
 
+**下载进度不会回退(续传设计)**:下载按 8 MiB 分块、4 路并发(遇到失败自动降并发),每块断了从已收到的字节处用 `Range` 续传。已收字节保存在按 sha256 为 key 的"部分下载仓库"里(`web/src/lib/download.ts`),**即使整次调用失败也保留**——引擎自己的自动重试、设置里的重试、Feed 的 *Retry*、换镜像都从已有进度继续,进度条从已保留的字节处起步,不再每次从 0 爬到 ~15% 再掉回去。要点:
+
+* 下载失败(`DownloadError`)不会再被当成 "WebGPU 失败" 去触发 Wasm 回退(那会清空并重下);
+* 镜像对某一块偶发返回 `200`(缓存未命中)只算一次失败重试,不会把整个源判为"不支持 Range"而从字节 0 重来;不支持 Range 的源走单流回退时,已经读过的分块也保留;
+* 只有 sha256 校验失败才会真正归零;若校验失败前只有一个源提供过字节,该镜像本次不再使用(过期/损坏的镜像缓存);
+* 失败后保留的缓冲区最多 2 个且合计 ≤ 600 MB(LRU),成功后立即释放。
+
+回归测试:`cd web && node scripts/download-test.mjs`(断连 / 卡死 / 429 / 无 Range / 404 / 死源 / 错 hash / 偶发 200 / 跨调用续传)。2026-12 起对 GitHub 与 6 个镜像逐一核对过 `legit-dit-original-cfg4`、`legit-taef2-decoder` 的 sha256,与 manifest 一致,权重本身没有问题。
+
 ### PWA(可安装 / 离线运行)
 
 * **安装**:带 manifest + 图标(any / maskable / apple-touch),Chromium 系浏览器在页头和设置里出现 *Install*,iOS 在设置里提示"分享 → 添加到主屏幕"。`viewport-fit=cover` + safe-area,安装后全屏(standalone),系统返回键/手势先关闭放大查看而不是退出应用。
