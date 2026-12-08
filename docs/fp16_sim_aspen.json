@@ -1,0 +1,20 @@
+{
+ "note": "GPU-friendly PyTorch DiT run in float16 on CPU vs float32 (proxy for an fp16 GPU delegate)",
+ "hf_revision": "04750d6f",
+ "results": {
+  "cfg8": {
+   "max_abs": 0.007052719593048096,
+   "mean_abs": 0.0010638828470359,
+   "rel_l2": 0.0012639274415521078,
+   "ref_absmean": 0.8471956255387306,
+   "finite": true
+  },
+  "cfg4": {
+   "max_abs": 0.006365776062011719,
+   "mean_abs": 0.0011146105409133506,
+   "rel_l2": 0.001272670763984006,
+   "ref_absmean": 0.8798116258446448,
+   "finite": true
+  }
+ }
+}

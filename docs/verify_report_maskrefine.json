@@ -5,98 +5,98 @@
     "seed": 0,
     "pose": false,
     "torch_gpu_friendly_vs_original": {
-     "max_abs": 7.3909759521484375e-06,
-     "mean_abs": 7.773292086060085e-07,
-     "rel_l2": 9.356105674939617e-07,
-     "ref_absmean": 0.888983535137749
+     "max_abs": 1.049041748046875e-05,
+     "mean_abs": 7.901261327518754e-07,
+     "rel_l2": 9.60663433202243e-07,
+     "ref_absmean": 0.8794084652724442
     },
     "tflite_vs_original": {
-     "max_abs": 6.67572021484375e-06,
-     "mean_abs": 1.1354068914689226e-06,
-     "rel_l2": 1.2979045226377152e-06,
-     "ref_absmean": 0.888983535137749
+     "max_abs": 6.4373016357421875e-06,
+     "mean_abs": 1.1011717227607623e-06,
+     "rel_l2": 1.2628866480074315e-06,
+     "ref_absmean": 0.8794084652724442
     }
    },
    {
     "seed": 0,
     "pose": true,
     "torch_gpu_friendly_vs_original": {
-     "max_abs": 1.0967254638671875e-05,
-     "mean_abs": 7.661494565683016e-07,
-     "rel_l2": 9.367119788614223e-07,
-     "ref_absmean": 0.8766599974787191
+     "max_abs": 8.106231689453125e-06,
+     "mean_abs": 7.917401974198045e-07,
+     "rel_l2": 9.662816892507441e-07,
+     "ref_absmean": 0.877052684172653
     },
     "tflite_vs_original": {
-     "max_abs": 8.821487426757812e-06,
-     "mean_abs": 1.158765948774645e-06,
-     "rel_l2": 1.344150582783636e-06,
-     "ref_absmean": 0.8766599974787191
+     "max_abs": 7.3909759521484375e-06,
+     "mean_abs": 1.1090333315403693e-06,
+     "rel_l2": 1.2832486767853777e-06,
+     "ref_absmean": 0.877052684172653
     }
    },
    {
     "seed": 1,
     "pose": false,
     "torch_gpu_friendly_vs_original": {
-     "max_abs": 7.152557373046875e-06,
-     "mean_abs": 7.863158041724697e-07,
-     "rel_l2": 8.943574714919449e-07,
-     "ref_absmean": 0.9433941554975965
+     "max_abs": 8.106231689453125e-06,
+     "mean_abs": 7.403227352635137e-07,
+     "rel_l2": 8.750999912126324e-07,
+     "ref_absmean": 0.9278505553391859
     },
     "tflite_vs_original": {
-     "max_abs": 8.106231689453125e-06,
-     "mean_abs": 1.0505994074376471e-06,
-     "rel_l2": 1.1356953279617103e-06,
-     "ref_absmean": 0.9433941554975965
+     "max_abs": 8.821487426757812e-06,
+     "mean_abs": 1.098757868886777e-06,
+     "rel_l2": 1.206684098038554e-06,
+     "ref_absmean": 0.9278505553391859
     }
    },
    {
     "seed": 1,
     "pose": true,
     "torch_gpu_friendly_vs_original": {
-     "max_abs": 8.106231689453125e-06,
-     "mean_abs": 7.456314982071625e-07,
-     "rel_l2": 8.837518285573709e-07,
-     "ref_absmean": 0.9163955636659706
+     "max_abs": 1.1444091796875e-05,
+     "mean_abs": 7.336255597086468e-07,
+     "rel_l2": 8.655717281362391e-07,
+     "ref_absmean": 0.9331125752603469
     },
     "tflite_vs_original": {
-     "max_abs": 6.854534149169922e-06,
-     "mean_abs": 1.0373875851512451e-06,
-     "rel_l2": 1.1629563962310409e-06,
-     "ref_absmean": 0.9163955636659706
+     "max_abs": 8.344650268554688e-06,
+     "mean_abs": 1.0394355293851941e-06,
+     "rel_l2": 1.1431335698398548e-06,
+     "ref_absmean": 0.9331125752603469
     }
    }
   ],
   "fp16_ranges": {
-   "max_abs_activation": 18.02706527709961,
+   "max_abs_activation": 38.205650329589844,
    "fp16_limit": 65504.0,
    "top5": [
     [
      "up_middle.up",
-     18.02706527709961
+     38.205650329589844
     ],
     [
-     "bottleneck.6.k_proj",
-     14.49748420715332
+     "bottleneck.0.mlp_out",
+     26.92721939086914
     ],
     [
-     "time.2",
-     13.443967819213867
+     "bottleneck.1.mlp_out",
+     21.504453659057617
     ],
     [
-     "bottleneck.5.k_proj",
-     13.413518905639648
+     "dec_middle.2.dw",
+     19.902652740478516
     ],
     [
-     "bottleneck.4.k_proj",
-     12.03868293762207
+     "dec_middle.1.dw",
+     19.16515350341797
     ]
    ]
   },
   "audit": {
-   "path": "/tmp/dist/legit-dit-maskrefine-cfg8.tflite",
-   "num_ops": 1030,
+   "path": "dist/legit-dit-maskrefine-cfg8.tflite",
+   "num_ops": 1062,
    "op_histogram": {
-    "MUL": 248,
+    "MUL": 280,
     "RESHAPE": 147,
     "ADD": 120,
     "SLICE": 111,
@@ -196,7 +196,7 @@
      "float32"
     ]
    ],
-   "tensor_mb": 512.1
+   "tensor_mb": 514.8
   }
  }
 }
