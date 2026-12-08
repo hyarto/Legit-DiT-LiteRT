@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(tmpdir(), `dl-test-${process.pid}.mjs`);
 await build({ entryPoints: [join(here, "../src/lib/download.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-const { downloadVerified } = await import(pathToFileURL(out).href);
+const { downloadVerified, partialBytes } = await import(pathToFileURL(out).href);
 
 const MiB = 1024 * 1024;
 const TOTAL = 20 * MiB + 12345; // not a multiple of the piece size on purpose
@@ -37,15 +37,18 @@ function makeFetch(behaviour, stats) {
     if (kind === "deadAfter" && n > Number(arg)) return new Response("boom", { status: 500 });
     if (kind === "missing") return new Response("nope", { status: 404 });
     let a = 0, b = TOTAL - 1;
-    if (m && kind !== "norange") { a = Number(m[1]); b = Number(m[2]); }
+    // hiccup200: after the first 3 requests every 4th ranged request is answered with the whole file and status 200 (mirror cache miss)
+    const hiccup = kind === "hiccup200" && n > 3 && n % 4 === 0;
+    if (m && kind !== "norange" && !hiccup) { a = Number(m[1]); b = Number(m[2]); }
     stats.ranges.push([a, b]);
+    (stats.asked ??= []).push(m ? Number(m[1]) : -1); // start offset the *client* asked for
     if (kind === "throttle") {
       if (inflight >= 2) return new Response("slow down", { status: 429 });
     }
     let slice = DATA.subarray(a, b + 1);
     if (kind === "bad") { slice = Buffer.from(slice); slice[7] ^= 0xff; }
-    const headers = m && kind !== "norange" ? { "content-range": `bytes ${a}-${b}/${TOTAL}` } : {};
-    const status = m && kind !== "norange" ? 206 : 200;
+    const headers = m && kind !== "norange" && !hiccup ? { "content-range": `bytes ${a}-${b}/${TOTAL}` } : {};
+    const status = m && kind !== "norange" && !hiccup ? 206 : 200;
     inflight++;
     const CH = 256 * 1024;
     let pos = 0, sent = 0;
@@ -68,7 +71,7 @@ function makeFetch(behaviour, stats) {
   };
 }
 
-let failures = 0;
+let failures = 0, keySeq = 0;
 async function scenario(title, sources, { expectMonotonic = true, check, opts = {} } = {}) {
   const stats = { per: {} };
   const fetchers = new Map();
@@ -85,6 +88,7 @@ async function scenario(title, sources, { expectMonotonic = true, check, opts = 
         if (!f) { const st = (stats.per[url] = { requests: 0, ranges: [] }); f = makeFetch(url.split("/").pop(), st); fetchers.set(url, f); }
         return f(url, init);
       },
+      partialKey: `scenario-${++keySeq}`, // scenarios must not share partial state
       pieceSize: 1 * MiB, parallel: 4, stallMs: 250, backoffMs: 5, roundPauseMs: 10, maxStrikes: 4, rounds: 2, ...opts,
       onProgress: (i) => {
         seen.push(i.loaded);
@@ -128,6 +132,38 @@ await scenario("source dies after 10 requests → next source resumes (bytes are
 });
 await scenario("first source dead, second cut-prone, third fine", ["dead", "cut", "good"]);
 await scenario("source serving wrong bytes → hash mismatch → next source (progress may restart)", ["bad", "good"], { expectMonotonic: false });
+
+await scenario("mirror answers 200 to some ranged requests after 206s (no restart from 0)", ["hiccup200"], {
+  check: ({ stats }) => {
+    const per = Object.values(stats.per ?? {})[0];
+    const fromZero = per ? per.asked.filter((x) => x === 0).length : 0; // piece 0 is requested once, at the very start
+    return fromZero > 1 ? [`${fromZero} requests started again at byte 0`] : [];
+  },
+});
+
+// A call that fails as a whole (all sources dead) must leave its bytes behind: the next call (engine retry / Wasm fallback /
+// Retry button) resumes instead of climbing from 0 again – and the bar it reports starts where the last one stopped.
+{
+  const key = "resume-across-calls";
+  const base = { name: "mock.tflite", total: TOTAL, sha256: SHA, partialKey: key, pieceSize: 1 * MiB, parallel: 4, stallMs: 250, backoffMs: 5, roundPauseMs: 10, maxStrikes: 3, rounds: 1 };
+  const mk = (kind) => { const st = { ranges: [], requests: 0 }; return { st, f: makeFetch(kind, st) }; };
+  const a = mk("deadAfter:8"), b = mk("good");
+  const run = (m, extra = {}) => { const seen = []; const p = downloadVerified({ ...base, sources: () => [{ label: "x", url: "mock://x" }], fetchImpl: m.f, onProgress: (i) => seen.push(i.loaded), ...extra }); return p.then((r) => ({ r, seen }), (e) => ({ e, seen })); };
+  const first = await run(a);
+  const kept = partialBytes(key);
+  const second = await run(b);
+  const fetched = b.st.ranges.reduce((t, [x, y]) => t + (y - x + 1), 0);
+  const problems = [];
+  if (!first.e) problems.push("first call should have failed");
+  if (kept < 6 * MiB) problems.push(`only ${(kept / MiB).toFixed(1)} MiB kept after the failed call`);
+  if (!second.r || Buffer.compare(Buffer.from(second.r), DATA) !== 0) problems.push(`second call failed: ${second.e?.message}`);
+  if (second.seen[0] < kept) problems.push(`second call started its bar at ${(second.seen[0] / MiB).toFixed(1)} MiB, below the ${(kept / MiB).toFixed(1)} MiB already stored`);
+  if (second.seen.some((v, i) => i && v < second.seen[i - 1])) problems.push("progress went backwards in the second call");
+  if (fetched > TOTAL - kept + 2 * MiB) problems.push(`second call re-downloaded ${(fetched / MiB).toFixed(1)} MiB (only ${((TOTAL - kept) / MiB).toFixed(1)} MiB were missing)`);
+  if (partialBytes(key) !== 0) problems.push("partial state not released after success");
+  console.log(`${problems.length ? "FAIL" : "ok  "} failed call keeps its bytes, next call resumes (kept ${(kept / MiB).toFixed(1)} MiB, fetched ${(fetched / MiB).toFixed(1)} MiB)${problems.length ? "\n      - " + problems.join("\n      - ") : ""}`);
+  if (problems.length) failures++;
+}
 
 rmSyncSafe(out);
 function rmSyncSafe(p) { import("node:fs").then((fs) => fs.rmSync(p, { force: true })); }

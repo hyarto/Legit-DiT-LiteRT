@@ -12,6 +12,7 @@
  */
 import { currentModel } from "./model";
 import { ditIo, loadWeights, type DitIo, type Manifest } from "./assets";
+import { partialBytes } from "./download";
 import { onehot, type Vocab } from "./attributes";
 import { DECODER_FILES, FEED_STEPS, HQ_STEPS, batchName, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind, type Variant } from "./config";
 import type { FeedItem, FeedStore } from "./feed";
@@ -51,6 +52,12 @@ const NUMERIC_FAIL = /NaN\/Inf|output is constant/;
 const frame = () => new Promise<void>((r) => { const t = setTimeout(r, 40); requestAnimationFrame(() => { clearTimeout(t); r(); }); });
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** how often the engine runs a whole download again (each attempt resumes from the bytes already received) */
+const DL_ATTEMPTS = 4;
+/** the weights could not be fetched – says nothing about WebGPU, so it must never trigger the GPU → Wasm fallback */
+class DownloadError extends Error {
+  constructor(file: string, cause: unknown) { super(`${file}: ${errMsg(cause)}`); this.name = "DownloadError"; }
+}
 
 export class FeedEngine {
   private loaded: Partial<Record<LKey, Loaded>> = {};
@@ -256,8 +263,22 @@ export class FeedEngine {
       const file = this.fileOf(k);
       const meta = this.manifest.files[file];
       if (!meta) throw new Error(`${file} is not in the release manifest`);
-      this.setModel(k, { state: "downloading", loaded: 0, total: meta.bytes, note: undefined });
-      const b = await loadWeights(file, meta, ({ loaded, total, phase, note }) => this.setModel(k, { loaded: phase === "cache" && loaded === 0 ? 0 : loaded, total, note }));
+      // Start the bar where the last attempt stopped (the downloader keeps every received byte), never at 0.
+      const prev = this.st.models[k];
+      const kept = Math.max(partialBytes(meta.sha256), prev.total === meta.bytes && prev.state !== "idle" ? prev.loaded : 0);
+      this.setModel(k, { state: "downloading", loaded: Math.min(kept, meta.bytes), total: meta.bytes, note: undefined });
+      let b: Uint8Array | undefined;
+      for (let attempt = 1; !b; attempt++) {
+        try {
+          b = await loadWeights(file, meta, ({ loaded, total, phase, note }) => this.setModel(k, { loaded: phase === "cache" && loaded === 0 ? this.st.models[k].loaded : loaded, total, note }));
+        } catch (e) {
+          // A failed download is retried here – resuming from the bytes already received – instead of bubbling up to code that
+          // would treat it as a GPU problem and start everything over.
+          if (attempt >= DL_ATTEMPTS || this.disposed) throw new DownloadError(file, e);
+          this.setModel(k, { note: `${errMsg(e)} – retrying (${attempt}/${DL_ATTEMPTS - 1}), ${Math.round((partialBytes(meta.sha256) / meta.bytes) * 100)} % kept` }, true);
+          await new Promise((r) => setTimeout(r, Math.min(2000 * attempt, 8000)));
+        }
+      }
       this.bytes[k] = b;
       if (!this.loaded[k]) this.setModel(k, { state: "downloaded", loaded: meta.bytes }, true);
       this.wake();
@@ -316,7 +337,8 @@ export class FeedEngine {
     try {
       await this.compileCore();
     } catch (e) {
-      if (this.backend !== "webgpu") throw e;
+      // not a GPU problem: the weights could not be downloaded – a Wasm retry would only download them all over again
+      if (this.backend !== "webgpu" || e instanceof DownloadError) throw e;
       this.say(`WebGPU failed for the feed models (${errMsg(e)}) → falling back to Wasm`);
       for (const k of ["dec", "fast", "decb"] as LKey[]) { this.freeModel(k); delete this.loaded[k]; delete (this.dl as any)[k]; delete (this.bytes as any)[k]; }
       this.backend = "wasm"; this.st.backend = "wasm"; this.emit(true);

@@ -37,6 +37,8 @@ export interface DlOptions {
   roundPauseMs?: number;
   backoffMs?: number;
   verify?: (buf: Uint8Array) => Promise<string>;
+  /** key of the partial-download store (default: sha256) – bytes received by a failed call are picked up by the next call with the same key */
+  partialKey?: string;
 }
 
 const MiB = 1024 * 1024;
@@ -53,6 +55,23 @@ export async function sha256Hex(buf: Uint8Array): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * What a download has received so far – survives a failed call.  Without this, every layer above (engine retry button, the
+ * "WebGPU failed → Wasm" fallback, a second `loadWeights` after an error …) started a brand-new download at 0 %, which is exactly
+ * the "bar climbs to ~15 % and falls back" symptom.  Entries are dropped on success; at most MAX_PARTIALS are kept (LRU).
+ */
+interface Partial { buf: Uint8Array; got: Float64Array; total: number; piece: number }
+const partials = new Map<string, Partial>();
+const MAX_PARTIALS = 2;
+const MAX_PARTIAL_BYTES = 600 * MiB; // memory guard: failed downloads of several big files must not pile up on the heap
+
+/** bytes already stored for `key` (0 if none) – lets callers show the real starting point of a resumed download */
+export function partialBytes(key: string): number {
+  const p = partials.get(key);
+  return p ? p.got.reduce((s, v) => s + v, 0) : 0;
+}
+export function dropPartial(key?: string) { if (key === undefined) partials.clear(); else partials.delete(key); }
+
 export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
   const f = o.fetchImpl ?? fetch.bind(globalThis);
   const total = o.total;
@@ -64,14 +83,25 @@ export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
   const BACKOFF = o.backoffMs ?? 300;
   const digest = o.verify ?? sha256Hex;
 
-  const buf = new Uint8Array(total);
   const nPieces = Math.max(1, Math.ceil(total / PIECE));
-  const got = new Float64Array(nPieces); // bytes of piece i already stored in buf (contiguous from the piece start)
+  const pkey = o.partialKey ?? o.sha256;
+  let part = partials.get(pkey);
+  if (!part || part.total !== total || part.piece !== PIECE) {
+    part = { buf: new Uint8Array(total), got: new Float64Array(nPieces), total, piece: PIECE };
+  }
+  partials.delete(pkey); partials.set(pkey, part); // most recently used last
+  const held = () => { let n = 0; for (const v of partials.values()) n += v.total; return n; };
+  while (partials.size > 1 && (partials.size > MAX_PARTIALS || held() > MAX_PARTIAL_BYTES)) partials.delete(partials.keys().next().value as string);
+  const buf = part.buf;
+  const got = part.got; // bytes of piece i already stored in buf (contiguous from the piece start)
   const plen = (i: number) => Math.min(PIECE, total - i * PIECE);
   let loaded = 0;
-  let shown = 0; // high-water mark: what the UI is shown never decreases (until a hash mismatch really resets everything)
+  for (let i = 0; i < nPieces; i++) loaded += got[i];
+  let shown = loaded; // high-water mark: what the UI is shown never decreases (until a hash mismatch really resets everything)
   let note: string | undefined;
   let lastEmit = 0;
+  const contrib = new Set<string>(); // sources that delivered bytes since the last (re)start – blamed on a hash mismatch
+  const banned = new Set<string>();  // sources that served wrong bytes on their own – not used again in this call
 
   const emit = (phase: "download" | "verify" = "download", force = false) => {
     shown = Math.max(shown, loaded);
@@ -80,7 +110,7 @@ export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
     lastEmit = now;
     o.onProgress?.({ loaded: shown, total, phase, note });
   };
-  const resetAll = () => { got.fill(0); loaded = 0; shown = 0; note = undefined; emit("download", true); };
+  const resetAll = (why?: string) => { got.fill(0); loaded = 0; shown = 0; note = why; emit("download", true); };
   const complete = () => { for (let i = 0; i < nPieces; i++) if (got[i] !== plen(i)) return false; return true; };
   const backoff = (strikes: number) => sleep(Math.min(BACKOFF * 13, BACKOFF * 2 ** Math.min(strikes, 4)));
 
@@ -106,7 +136,7 @@ export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
 
     const ac = new AbortController(); // whole-source abort
     let conc = Math.min(PARALLEL, pending.length);
-    let active = 0, strikes = 0, okStreak = 0, unsupported = false;
+    let active = 0, strikes = 0, okStreak = 0, unsupported = false, ok206 = false;
     let fatal: Error | null = null;
     const running = new Set<Promise<void>>();
     const fail = (e: Error) => { if (!fatal) fatal = e; ac.abort(); };
@@ -121,16 +151,23 @@ export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
       let progressed = false;
       try {
         const res = await f(src.url, { headers: { Range: `bytes=${start}-${b}` }, signal: req.signal });
-        if (res.status === 200) { unsupported = true; res.body?.cancel().catch(() => {}); ac.abort(); return true; }
+        if (res.status === 200) {
+          res.body?.cancel().catch(() => {});
+          // Only the very first answer of a source decides "no Range support".  A 200 after earlier 206s is a cache miss /
+          // hiccup on the mirror: count it as a failed attempt and retry – never throw the received bytes away for it.
+          if (!ok206) { unsupported = true; ac.abort(); return true; }
+          throw new Error("mirror ignored the Range header");
+        }
         if (isFatalStatus(res.status)) throw new HttpError(res.status);
         if (res.status !== 206 || !res.body) throw new HttpError(res.status);
+        ok206 = true;
         const cr = res.headers.get("content-range");
         const m = cr && /bytes\s+(\d+)-(\d+)\//.exec(cr);
         if (m && Number(m[1]) !== start) throw new Error(`misaligned range (wanted ${start}, got ${m[1]})`);
         await pump(res, req, (v) => {
           if (a + got[i] + v.byteLength > b + 1) throw new Error("range overflow");
           buf.set(v, a + got[i]); got[i] += v.byteLength; loaded += v.byteLength;
-          progressed = true; note = undefined; emit();
+          progressed = true; note = undefined; contrib.add(src.label); emit();
         });
         if (got[i] !== plen(i)) throw new Error(`short piece ${got[i]}/${plen(i)}`);
         strikes = 0;
@@ -187,21 +224,28 @@ export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
     return "ok";
   };
 
-  /** Single-stream fallback for sources that ignore Range. Restarts from byte 0 (nothing can be resumed). */
+  /**
+   * Single-stream fallback for sources that ignore Range.  It has to read from byte 0, but it never throws away what is already
+   * stored: a piece counts as received once the stream has passed its end, and a failed stream keeps those pieces.
+   */
   const stream = async (src: DlSource) => {
-    got.fill(0); loaded = 0; // `shown` keeps its high-water mark, so the bar simply waits until it is passed again
     const ac = new AbortController();
     const res = await f(src.url, { signal: ac.signal });
     if (!res.ok || !res.body) throw new HttpError(res.status, `HTTP ${res.status}`);
-    let off = 0;
+    let off = 0, done = 0;
     try {
       await pump(res, ac, (v) => {
         if (off + v.byteLength > total) throw new Error(`${o.name}: larger than manifest says`);
-        buf.set(v, off); off += v.byteLength; loaded = off; note = undefined; emit();
+        buf.set(v, off); off += v.byteLength; contrib.add(src.label); note = undefined;
+        const upto = off === total ? nPieces : Math.floor(off / PIECE); // pieces the stream has fully passed
+        while (done < upto) { got[done] = plen(done); done++; }
+        let l = 0; for (let i = 0; i < nPieces; i++) l += got[i];
+        loaded = l; emit();
       });
     } catch (e) { throw ac.signal.aborted ? new Error(`${o.name}: download stalled`) : e; }
     if (off !== total) throw new Error(`${o.name}: truncated download (${off}/${total} bytes)`);
     for (let i = 0; i < nPieces; i++) got[i] = plen(i);
+    loaded = total;
   };
 
   let lastErr: unknown = null;
@@ -209,6 +253,7 @@ export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
     if (round > 0) { note = "all sources failed – trying again"; emit("download", true); await sleep(o.roundPauseMs ?? 1500); }
     let retryable = false;
     for await (const src of o.sources()) {
+      if (banned.has(src.label)) continue;
       try {
         o.onSource?.(src.label);
         emit("download", true);
@@ -217,10 +262,16 @@ export async function downloadVerified(o: DlOptions): Promise<Uint8Array> {
         emit("verify", true);
         const sum = await digest(buf);
         if (sum !== o.sha256) {
-          resetAll(); // bytes came from a source that served something else – drop everything
-          throw new Error(`${o.name}: sha256 mismatch from ${src.label} (got ${sum.slice(0, 12)}…)`);
+          // bytes came from a source that served something else – drop everything.  If exactly one source delivered bytes it is
+          // the culprit (stale / corrupt mirror cache): do not ask it again.
+          if (contrib.size === 1) banned.add([...contrib][0]);
+          const blame = [...contrib].join(", ") || src.label;
+          contrib.clear();
+          resetAll(`checksum mismatch (${blame}) – starting over`);
+          throw new Error(`${o.name}: sha256 mismatch from ${blame} (got ${sum.slice(0, 12)}…)`);
         }
         note = undefined;
+        partials.delete(pkey); // complete – the caller owns the buffer now
         return buf;
       } catch (e) {
         lastErr = e;
