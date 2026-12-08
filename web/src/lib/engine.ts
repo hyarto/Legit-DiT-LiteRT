@@ -257,7 +257,7 @@ export class FeedEngine {
       const meta = this.manifest.files[file];
       if (!meta) throw new Error(`${file} is not in the release manifest`);
       this.setModel(k, { state: "downloading", loaded: 0, total: meta.bytes, note: undefined });
-      const b = await loadWeights(file, meta, ({ loaded, total, phase }) => this.setModel(k, { loaded: phase === "cache" && loaded === 0 ? 0 : loaded, total }));
+      const b = await loadWeights(file, meta, ({ loaded, total, phase, note }) => this.setModel(k, { loaded: phase === "cache" && loaded === 0 ? 0 : loaded, total, note }));
       this.bytes[k] = b;
       if (!this.loaded[k]) this.setModel(k, { state: "downloaded", loaded: meta.bytes }, true);
       this.wake();

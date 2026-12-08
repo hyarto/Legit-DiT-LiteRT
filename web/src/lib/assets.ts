@@ -1,3 +1,4 @@
+import { downloadVerified } from "./download";
 import { candidates, isOffline, setActiveSource } from "./source";
 
 export interface DitIo {
@@ -21,14 +22,12 @@ export interface Manifest {
 /** I/O spec for a variant key (`original`, `maskrefine`, `maskrefine-cfg4`, …); old releases without `dit_variants` → `dit`. */
 export const ditIo = (m: Manifest, variant: string): DitIo => m.dit_variants?.[variant] ?? m.dit;
 
-export type Progress = (info: { name: string; loaded: number; total: number; phase: "cache" | "download" | "verify" }) => void;
+export type Progress = (info: { name: string; loaded: number; total: number; phase: "cache" | "download" | "verify"; /** transient status such as "retrying …" (cleared once bytes flow again) */ note?: string }) => void;
 
 const CACHE_NAME = "legit-dit-litert-v1";
 /** manifest / vocabulary copies – kept separately so "clear cached weights" does not break offline start-up */
 const META_CACHE = "legit-dit-meta-v1";
 const META_PREFIX = "/__legit_meta/";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * manifest.json / attributes.json: try every source in turn (a static host answers with index.html, a blocked host
@@ -68,11 +67,6 @@ export async function getCachedJson<T>(name: string): Promise<T | null> {
   } catch { return null; }
 }
 
-async function sha256Hex(buf: Uint8Array): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", buf as BufferSource);
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 async function openCache(): Promise<Cache | null> {
   try {
     return typeof caches !== "undefined" ? await caches.open(CACHE_NAME) : null;
@@ -81,102 +75,18 @@ async function openCache(): Promise<Cache | null> {
   }
 }
 
-// ------------------------------------------------------------------ download helpers
-const CHUNK = 32 * 1024 * 1024;
-const PARALLEL = 4;
-/** a connection that delivers nothing for this long is dropped and retried */
-const STALL_MS = 20_000;
-
-/** Read a response body into `sink`, aborting (and throwing) if it stalls. */
-async function pump(res: Response, ac: AbortController, sink: (v: Uint8Array) => void) {
-  const reader = res.body!.getReader();
-  let timer = setTimeout(() => ac.abort(), STALL_MS);
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      clearTimeout(timer);
-      timer = setTimeout(() => ac.abort(), STALL_MS);
-      sink(value);
-    }
-  } finally { clearTimeout(timer); }
-}
-
-/**
- * Parallel `Range` download in 32 MB pieces.  Each piece is a short request, so edge-function time limits
- * and flaky connections only cost one piece (retried), not the whole 240 MB file.
- * Returns null when the server does not honour Range (caller falls back to a single stream).
- */
-async function downloadRanged(url: string, name: string, total: number, onProgress?: Progress): Promise<Uint8Array | null> {
-  const buf = new Uint8Array(total);
-  const pieces: [number, number][] = [];
-  for (let s = 0; s < total; s += CHUNK) pieces.push([s, Math.min(s + CHUNK, total) - 1]);
-  let loaded = 0, next = 0, unsupported = false, failed: Error | null = null;
-  const report = () => onProgress?.({ name, loaded, total, phase: "download" });
-
-  const fetchPiece = async ([a, b]: [number, number]) => {
-    for (let attempt = 0; ; attempt++) {
-      let got = 0;
-      const ac = new AbortController();
-      try {
-        const res = await fetch(url, { headers: { Range: `bytes=${a}-${b}` }, signal: ac.signal });
-        if (res.status === 200) { unsupported = true; res.body?.cancel().catch(() => {}); return; }
-        if (res.status !== 206 || !res.body) throw new Error(`HTTP ${res.status}`);
-        await pump(res, ac, (value) => {
-          if (a + got + value.byteLength > b + 1) throw new Error("range overflow");
-          buf.set(value, a + got); got += value.byteLength; loaded += value.byteLength; report();
-        });
-        if (got !== b - a + 1) throw new Error(`short piece ${got}/${b - a + 1}`);
-        return;
-      } catch (e) {
-        loaded -= got;
-        const msg = ac.signal.aborted ? "stalled" : e instanceof Error ? e.message : String(e);
-        if (attempt >= 3 || failed) throw new Error(`Failed to download ${name} (bytes ${a}-${b}): ${msg}`);
-        await sleep(600 * 2 ** attempt);
-      }
-    }
-  };
-  const worker = async () => {
-    while (!unsupported && !failed) {
-      const i = next++;
-      if (i >= pieces.length) return;
-      try { await fetchPiece(pieces[i]); } catch (e) { failed = e as Error; throw e; }
-    }
-  };
-  // the first piece alone decides whether Range works at all
-  await fetchPiece(pieces[0]); next = 1;
-  if (unsupported) return null;
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, pieces.length - 1) }, worker));
-  return unsupported ? null : buf;
-}
-
-async function downloadStream(url: string, name: string, total: number, onProgress?: Progress): Promise<Uint8Array> {
-  const ac = new AbortController();
-  const res = await fetch(url, { signal: ac.signal });
-  if (!res.ok || !res.body) throw new Error(`Failed to download ${name}: HTTP ${res.status}`);
-  const buf = new Uint8Array(total);
-  let off = 0;
-  try {
-    await pump(res, ac, (value) => {
-      if (off + value.byteLength > buf.byteLength) throw new Error(`${name}: larger than manifest says`);
-      buf.set(value, off);
-      off += value.byteLength;
-      onProgress?.({ name, loaded: off, total, phase: "download" });
-    });
-  } catch (e) {
-    throw ac.signal.aborted ? new Error(`${name}: download stalled`) : e;
-  }
-  if (off !== total) throw new Error(`${name}: truncated download (${off}/${total} bytes)`);
-  return buf;
-}
-
 const keyOf = (sha: string) => `/__legit_weights/${sha}`;
+
+/** Several callers asking for the same file (engine + Settings "save offline", …) share ONE download, so progress cannot interleave. */
+interface Flight { promise: Promise<Uint8Array>; subs: Set<{ p?: Progress; s?: (l: string) => void }>; last?: Parameters<Progress>[0]; source?: string }
+const flights = new Map<string, Flight>();
 
 /**
  * Download a release asset (with progress), verify its sha256 against the manifest and keep it in
  * Cache Storage keyed by the hash, so replaced weights are picked up automatically and unchanged
  * ones are never downloaded twice.  Sources (edge function / ghproxy mirrors, see source.ts) are tried in order;
- * a failure *or a wrong hash* moves on to the next one.
+ * a failure *or a wrong hash* moves on to the next one – keeping every byte already received (see download.ts).
+ * Progress is monotonic.
  */
 export async function loadWeights(
   name: string,
@@ -201,15 +111,25 @@ export async function loadWeights(
   }
   if (isOffline()) throw new Error(`${name} is not saved on this device and you are offline. Open ⚙ Settings → App & offline while connected to save the models.`);
 
-  let lastErr: unknown = null;
-  for await (const c of candidates(name, meta.sha256)) {
-    try {
-      onSource?.(c.label); setActiveSource(c.label);
-      onProgress?.({ name, loaded: 0, total: meta.bytes, phase: "download" });
-      const buf = (await downloadRanged(c.url, name, meta.bytes, onProgress)) ?? (await downloadStream(c.url, name, meta.bytes, onProgress));
-      onProgress?.({ name, loaded: buf.byteLength, total: meta.bytes, phase: "verify" });
-      const got = await sha256Hex(buf);
-      if (got !== meta.sha256) throw new Error(`${name}: sha256 mismatch from ${c.label} (got ${got.slice(0, 12)}…)`);
+  const sub = { p: onProgress, s: onSource };
+  let fl = flights.get(key);
+  if (fl) {
+    // join the running download: catch up with its latest state first
+    fl.subs.add(sub);
+    if (fl.source) onSource?.(fl.source);
+    if (fl.last) onProgress?.(fl.last);
+  } else {
+    const f: Flight = { subs: new Set([sub]), promise: null as unknown as Promise<Uint8Array> };
+    f.promise = (async () => {
+      const buf = await downloadVerified({
+        name, total: meta.bytes, sha256: meta.sha256,
+        sources: () => candidates(name, meta.sha256),
+        onSource: (label) => { f.source = label; setActiveSource(label); f.subs.forEach((x) => x.s?.(label)); },
+        onProgress: (i) => {
+          f.last = { name, loaded: i.loaded, total: i.total, phase: i.phase, note: i.note };
+          f.subs.forEach((x) => x.p?.(f.last!));
+        },
+      });
       if (cache) {
         try {
           await cache.put(key, new Response(buf as unknown as BodyInit, { headers: { "content-type": "application/octet-stream" } }));
@@ -219,12 +139,11 @@ export async function loadWeights(
         }
       }
       return buf;
-    } catch (e) {
-      lastErr = e;
-      console.warn(`[legit] ${name} via ${c.label} failed:`, e);
-    }
+    })().finally(() => { flights.delete(key); });
+    flights.set(key, f);
+    fl = f;
   }
-  throw lastErr instanceof Error ? lastErr : new Error(`Failed to download ${name}`);
+  try { return await fl.promise; } finally { fl.subs.delete(sub); }
 }
 
 // remember which hash belongs to which file name so replaced weights do not pile up in the cache

@@ -477,7 +477,7 @@ function Hud({ prefetch, s, g, hqKind, setHqKind, manifest, flavor, n, head, onC
         <span className="text-zinc-300">{label}</span>
         <span className="text-right text-zinc-500">
           {alias ? (st.state === "ready" ? "shares the feed model" : "…") :
-            st.state === "downloading" ? `${mb(st.loaded)}/${mb(st.total)} MB` :
+            st.state === "downloading" ? <span title={st.note}>{`${mb(st.loaded)}/${mb(st.total)} MB`}{st.note ? <span className="text-amber-300"> · retrying</span> : null}</span> :
             st.state === "ready" ? `ready${st.backend ? ` · ${st.backend}${st.backend === "webgpu" ? (st.full ? " ✓" : " (partial)") : ""}` : ""}` :
             st.state === "error" ? <span className="text-red-300" title={st.note}>error</span> : st.state}
         </span>

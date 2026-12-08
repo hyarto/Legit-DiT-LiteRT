@@ -390,7 +390,7 @@ export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
   const pwa = useSyncExternalStore(subscribePwa, getPwa);
   useSyncExternalStore(subscribeModel, getModel);   // "Save feed essentials" follows the chosen model
   const [saved, setSaved] = useState<Set<string>>(new Set());
-  const [prog, setProg] = useState<Record<string, { loaded: number; total: number; phase: string }>>({});
+  const [prog, setProg] = useState<Record<string, { loaded: number; total: number; phase: string; note?: string }>>({});
   const [running, setRunning] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -411,7 +411,7 @@ export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
       for (const f of files) {
         if (saved.has(f)) continue;
         setRunning(f);
-        await loadWeights(f, manifest.files[f], (i) => setProg((p) => ({ ...p, [f]: { loaded: i.loaded, total: i.total, phase: i.phase } })));
+        await loadWeights(f, manifest.files[f], (i) => setProg((p) => ({ ...p, [f]: { loaded: i.loaded, total: i.total, phase: i.phase, note: i.note } })));
         setSaved((x) => new Set(x).add(f));
       }
     } catch (e) {
@@ -478,7 +478,7 @@ export function OfflineSettings({ manifest }: { manifest: Manifest | null }) {
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="truncate text-xs font-medium text-zinc-200">{isSaved ? "✓ " : ""}{r.title} <span className="font-normal text-zinc-500">· {fmtMb(meta.bytes)}</span></div>
-                      <div className="truncate text-[11px] text-zinc-500">{r.note}</div>
+                      <div className={`truncate text-[11px] ${isRun && prog[r.file]?.note ? "text-amber-300/80" : "text-zinc-500"}`} title={isRun ? prog[r.file]?.note : undefined}>{isRun && prog[r.file]?.note ? prog[r.file]!.note : r.note}</div>
                     </div>
                     {isSaved
                       ? <button className="chip shrink-0 !py-0.5 text-[11px]" disabled={!!running} onClick={() => void remove(r.file)}>Remove</button>

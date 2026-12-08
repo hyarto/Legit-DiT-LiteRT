@@ -12,7 +12,7 @@ import { getSettings } from "./lib/source";
 import { getModel, setModel, subscribeModel } from "./lib/model";
 import { ModelPicker } from "./components/ModelPicker";
 
-interface Dl { loaded: number; total: number; phase: string }
+interface Dl { loaded: number; total: number; phase: string; note?: string }
 const mb = (n: number) => (n / 1e6).toFixed(0);
 
 export default function App() {
@@ -86,7 +86,7 @@ export default function App() {
     if (!p || busy) return;
     setBusy(true); setErr(null); setResult(null);
     p.precision = precision;
-    const onProg: Progress = ({ name, loaded, total, phase }) => setDl((d) => ({ ...d, [name]: { loaded, total, phase } }));
+    const onProg: Progress = ({ name, loaded, total, phase, note }) => setDl((d) => ({ ...d, [name]: { loaded, total, phase, note } }));
     try {
       const t0 = performance.now();
       const useSeed = opts?.seed ?? seed;
@@ -371,6 +371,7 @@ export default function App() {
                   <div key={name} className="text-[11px] text-zinc-400">
                     <div className="flex justify-between"><span className="truncate">{name}</span><span>{d.phase === "cache" ? "cached" : d.phase === "verify" ? "verifying" : `${mb(d.loaded)}/${mb(d.total)} MB`}</span></div>
                     <div className="h-1 overflow-hidden rounded bg-white/10"><div className="h-full bg-violet-400" style={{ width: `${(d.loaded / Math.max(d.total, 1)) * 100}%` }} /></div>
+                    {d.note && d.phase === "download" && <div className="mt-0.5 truncate text-[10px] text-amber-300/80" title={d.note}>{d.note}</div>}
                   </div>
                 ))}
               </div>
