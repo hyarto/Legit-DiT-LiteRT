@@ -42,6 +42,26 @@ python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/legi
 GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-maskrefine-*.tflite dist/attributes-maskrefine.json dist/manifest.json   # 权重在前,manifest 最后
 ```
 
+## Aspen 更新(HF `04750d6f`,Willow / Aspen EMA 再更新)
+
+HF 的 `mask-refine/` 在 `04750d6f`(“Update Willow and Aspen EMA and compare all four continued models”)里又换了权重(`mask-refine/cfg8.safetensors` step 6400 → sha256 `007f55e5…`,`mask-refine/cfg4.safetensors` step 4800 → `ab73e55f…`,与 `mask-refine/manifest.json` 一致),架构 / 配置 / 词表不变(`attributes-maskrefine.json` 与 release 上的逐字节相同,所以网页不用改)。已重新转换并替换 pre-release `v0.1.0-pre` 里的 `legit-dit-maskrefine-cfg8.tflite`、`-cfg4.tflite`、`-cfg4-b2.tflite`、`-cfg4-b4.tflite`,以及 `verify_report_maskrefine.json`、`verify_report_maskrefine-cfg4.json`、`verify_report_batch_maskrefine.json`、`fp16_sim_aspen.json`(新增)和 `manifest.json`(`models.aspen` 里记录 `hf_revision` 与源 checkpoint 的 sha256)。网页按 sha256 缓存权重,用户下次打开会自动取新文件。
+
+| 对比(新权重) | 结果 |
+|---|---|
+| tflite(CPU) vs 原版 PyTorch,cfg8 / cfg4,有 / 无 pose(`docs/verify_report_maskrefine*.json`) | max abs ≤ 1.1e-5 |
+| **fp16 模拟 DiT 输出 vs fp32**(`docs/fp16_sim_aspen.json`) | rel L2 0.126%(cfg8)/ 0.127%(cfg4),max abs 7.1e-3 / 6.4e-3,全有限 |
+| 卷积 / 线性输出的 fp32 峰值 | 38.2(fp16 上限 65504;没有 Vinca 那种 massive activation) |
+| b2 / b4 vs b1(`docs/verify_report_batch_maskrefine.json`) | max abs **0.0**;槽位互换后不变(0.0);CPU 吞吐 b2 0.98×、b4 1.63× |
+| 每样本激活峰值 | 10.6 MB(b4:42 MB) |
+| release 回读 | 四个文件按 manifest 的 sha256 / 字节数逐个校验一致,没有残留的 `.new` 资产 |
+| 端到端(官方示例属性 + 官方 pose mask,seed 42,TAEF2 解码) | `docs/maskrefine-willow-aspen-update-compare.png`:mask · 官方 Willow 24 · 官方 Aspen 8 · **本项目 cfg8** · 官方 Aspen 4 · **本项目 cfg4**。官方图由 CUDA 随机数生成,只比较语义(牛仔迷你裙 / 白袜 / 白运动鞋) |
+
+![mask · Willow 24 · Aspen 8 · ours cfg8 · Aspen 4 · ours cfg4](docs/maskrefine-willow-aspen-update-compare.png)
+
+> 诚实声明:沙箱没有 GPU,fp16 的依据是 CPU 上的 fp16 模拟(PyTorch half),WebGPU 上的真实速度 / 画质没有实测;图结构与上一版 Aspen 相同(仅多了 `token_norm` 的 MUL,文件大 19 KB),浏览器里的 “fully accelerated” 编译结论沿用上一版,这次没有重跑。转换需要约 4 GB 内存 / swap(2 GB 内存的沙箱里要先加 swap,否则写文件时被 OOM kill)。
+
+重新转换并替换 release 的命令与上一节(Mask Refine 更新)相同,另外 `python legit_litert/verify.fp16_sim` 可复现 fp16 数字。
+
 ## Vinca(新蒸馏架构,HF `vinca/`)
 
 HF 新增 `vinca/`:**Vinca**(Oleander 的稠密学生,76.8M 参数)的两个蒸馏——`vinca/cfg8.safetensors`(8 步,step 6400)和 `vinca/cfg4.safetensors`(4 步,step 4800,也可跑 8 步)。与 Aspen(61.1M)相比,**DiT 块不只在最低分辨率(9×6)**,在**中间分辨率(18×12)也有**(`widths 192/512/768`,`depths 2/1/6`,中间层 8 头 / MLP 1536),所以细节(裙摆、袜口轮廓)更利落,代价是约 25% 的算力。I/O、词表(`vinca/cache/attributes.json` 与 mask-refine 的**逐字节相同**,共用 `attributes-maskrefine.json`)、采样方式都与 Aspen 一样,所以网页引擎不用改接口。

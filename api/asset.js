@@ -45,6 +45,7 @@ const ALLOWED = new Set([
   "legit-dit-vinca-cfg4-b2.tflite", // Vinca feed model, static batch 2 / 4 (same weights as the b1 file)
   "legit-dit-vinca-cfg4-b4.tflite",
   "verify_report_batch_vinca.json",
+  "fp16_sim_aspen.json", // fp16 proxy check of the Aspen DiT (same method as the Vinca one)
   "fp16_sim_vinca.json", // fp16 proxy check of the Vinca DiT (float16 vs float32 on CPU)
   "legit-taef2-decoder-b2.tflite",
   "legit-taef2-decoder-b4.tflite",
