@@ -227,9 +227,11 @@ def main(argv=None):
         info = manifest.setdefault("taef2", {})
         if a.taef2_variant == "base":
             # keep the distilled TAEF2's description untouched, record the original one next to it
+            # merge, don't overwrite: a decoder-only run (e.g. `--parts taef2-decoder --batch 2 4`) must keep the encoder's record
+            prev = info.get("base", {}).get("weights", {})
             info["base"] = {"source": "https://huggingface.co/madebyollin/taef2 (MIT) - the ORIGINAL tiny autoencoder, used by the anime students",
                             "files": {"decoder": "legit-taef2-base-decoder.tflite", "encoder": "legit-taef2-base-encoder.tflite"},
-                            "weights": {part: {"variant": "base", "file": weights.name, "sha256": sha256(weights)} for part in want}}
+                            "weights": {**prev, **{part: {"variant": "base", "file": weights.name, "sha256": sha256(weights)} for part in want}}}
             want = ()
         # a partial re-conversion (e.g. decoder only) must not claim the other half came from the same weights
         info.setdefault("weights", {})
