@@ -21,7 +21,9 @@ VARIANTS = {"original": ("cfg8.safetensors", "legit-dit-original-cfg8"),
             "original-cfg4": ("cfg4.safetensors", "legit-dit-original-cfg4"),
             "maskrefine-cfg4": ("mask-refine/cfg4.safetensors", "legit-dit-maskrefine-cfg4"),
             "vinca": ("vinca/cfg8.safetensors", "legit-dit-vinca-cfg8"),
-            "vinca-cfg4": ("vinca/cfg4.safetensors", "legit-dit-vinca-cfg4")}
+            "vinca-cfg4": ("vinca/cfg4.safetensors", "legit-dit-vinca-cfg4"),
+            "anime-cfg6": ("anime/cfg6.safetensors", "legit-dit-anime-cfg6"),
+            "anime-cfg12": ("anime/cfg12.safetensors", "legit-dit-anime-cfg12")}
 DEFAULT_VARIANTS = ["original", "maskrefine"]
 
 

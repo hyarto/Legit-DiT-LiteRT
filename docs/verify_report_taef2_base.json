@@ -1,0 +1,129 @@
+{
+ "decoder_torch_vs_taesd": {
+  "max_abs": 2.4437904357910156e-06,
+  "mean_abs": 1.3068595371300438e-07,
+  "rel_l2": 5.881258151856555e-07,
+  "ref_absmean": 0.2452187688387413
+ },
+ "encoder_torch_vs_taesd": {
+  "max_abs": 1.430511474609375e-06,
+  "mean_abs": 2.1697217191642806e-07,
+  "rel_l2": 4.2036401685596856e-07,
+  "ref_absmean": 0.5356162032130333
+ },
+ "decoder_tflite_vs_taesd": {
+  "max_abs": 3.248453140258789e-06,
+  "mean_abs": 2.901161125508281e-07,
+  "rel_l2": 1.2993003738544085e-06,
+  "ref_absmean": 0.2452187688387413
+ },
+ "encoder_tflite_vs_taesd": {
+  "max_abs": 3.4570693969726562e-06,
+  "mean_abs": 6.695069054871881e-07,
+  "rel_l2": 1.263953998379908e-06,
+  "ref_absmean": 0.5356162032130333
+ },
+ "decoder_fp16_sim": {
+  "max_abs": 0.0037965774536132812,
+  "mean_abs": 0.000357660705677843,
+  "rel_l2": 0.0015767648785817367,
+  "ref_absmean": 0.2452187688387413,
+  "finite": true,
+  "note": "pixels live in [-1,1]; 1 LSB of 8-bit is 0.0078"
+ },
+ "encoder_fp16_sim": {
+  "max_abs": 0.004140675067901611,
+  "mean_abs": 0.0007965824582209245,
+  "rel_l2": 0.0015035415777358656,
+  "ref_absmean": 0.5356162032130333,
+  "finite": true
+ },
+ "taef2_variant": "base",
+ "audit-legit-taef2-base-decoder": {
+  "path": "dist/legit-taef2-base-decoder.tflite",
+  "num_ops": 92,
+  "op_histogram": {
+   "CONV_2D": 47,
+   "ADD": 16,
+   "MUL": 13,
+   "MEAN": 6,
+   "SUB": 3,
+   "RSQRT": 3,
+   "RESIZE_NEAREST_NEIGHBOR": 3,
+   "TANH": 1
+  },
+  "ops_to_check": {},
+  "rank_gt4": [],
+  "n_rank_gt4": 0,
+  "wide_dtype": [],
+  "dynamic_shape": [],
+  "inputs": [
+   [
+    "serving_default_latent",
+    [
+     "1",
+     "36",
+     "24",
+     "32"
+    ],
+    "float32"
+   ]
+  ],
+  "outputs": [
+   [
+    "serving_default_output_0_output",
+    [
+     "1",
+     "288",
+     "192",
+     "3"
+    ],
+    "float32"
+   ]
+  ],
+  "tensor_mb": 173.6
+ },
+ "audit-legit-taef2-base-encoder": {
+  "path": "dist/legit-taef2-base-encoder.tflite",
+  "num_ops": 92,
+  "op_histogram": {
+   "CONV_2D": 47,
+   "ADD": 17,
+   "MUL": 13,
+   "MEAN": 6,
+   "PAD": 3,
+   "SUB": 3,
+   "RSQRT": 3
+  },
+  "ops_to_check": {},
+  "rank_gt4": [],
+  "n_rank_gt4": 0,
+  "wide_dtype": [],
+  "dynamic_shape": [],
+  "inputs": [
+   [
+    "serving_default_image",
+    [
+     "1",
+     "288",
+     "192",
+     "3"
+    ],
+    "float32"
+   ]
+  ],
+  "outputs": [
+   [
+    "serving_default_output_0_output",
+    [
+     "1",
+     "36",
+     "24",
+     "32"
+    ],
+    "float32"
+   ]
+  ],
+  "tensor_mb": 175.2
+ }
+}

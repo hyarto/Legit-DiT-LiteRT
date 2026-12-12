@@ -1,0 +1,402 @@
+{
+ "dit-anime-cfg6": {
+  "cases": [
+   {
+    "seed": 0,
+    "pose": false,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 1.3828277587890625e-05,
+     "mean_abs": 1.0289107687337189e-06,
+     "rel_l2": 9.969077383915093e-07,
+     "ref_absmean": 1.1122613566155968
+    },
+    "tflite_vs_original": {
+     "max_abs": 1.239776611328125e-05,
+     "mean_abs": 1.348976315408958e-06,
+     "rel_l2": 1.2721697685529288e-06,
+     "ref_absmean": 1.1122613566155968
+    }
+   },
+   {
+    "seed": 0,
+    "pose": true,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 9.059906005859375e-06,
+     "mean_abs": 8.23700251775908e-07,
+     "rel_l2": 9.198911851477781e-07,
+     "ref_absmean": 0.980306936084924
+    },
+    "tflite_vs_original": {
+     "max_abs": 1.0013580322265625e-05,
+     "mean_abs": 1.139634070602403e-06,
+     "rel_l2": 1.21405517300469e-06,
+     "ref_absmean": 0.980306936084924
+    }
+   },
+   {
+    "seed": 1,
+    "pose": false,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 8.106231689453125e-06,
+     "mean_abs": 8.35162870350393e-07,
+     "rel_l2": 1.0318353603523926e-06,
+     "ref_absmean": 0.8474548389545917
+    },
+    "tflite_vs_original": {
+     "max_abs": 8.463859558105469e-06,
+     "mean_abs": 1.3101782278679007e-06,
+     "rel_l2": 1.5662443814110317e-06,
+     "ref_absmean": 0.8474548389545917
+    }
+   },
+   {
+    "seed": 1,
+    "pose": true,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 6.198883056640625e-06,
+     "mean_abs": 8.152993618498133e-07,
+     "rel_l2": 1.0375913308965845e-06,
+     "ref_absmean": 0.8233588903131811
+    },
+    "tflite_vs_original": {
+     "max_abs": 7.450580596923828e-06,
+     "mean_abs": 1.3166724808715774e-06,
+     "rel_l2": 1.6098936470305217e-06,
+     "ref_absmean": 0.8233588903131811
+    }
+   }
+  ],
+  "fp16_ranges": {
+   "max_abs_activation": 25.059711456298828,
+   "fp16_limit": 65504.0,
+   "top5": [
+    [
+     "bottleneck.7.k_proj",
+     25.059711456298828
+    ],
+    [
+     "up_middle.up",
+     14.624469757080078
+    ],
+    [
+     "bottleneck.6.k_proj",
+     14.602380752563477
+    ],
+    [
+     "bottleneck.7.v_proj",
+     13.550180435180664
+    ],
+    [
+     "bottleneck.5.k_proj",
+     12.98335075378418
+    ]
+   ]
+  },
+  "audit": {
+   "path": "dist/legit-dit-anime-cfg6.tflite",
+   "num_ops": 1146,
+   "op_histogram": {
+    "MUL": 296,
+    "RESHAPE": 155,
+    "ADD": 132,
+    "SLICE": 123,
+    "FULLY_CONNECTED": 83,
+    "MEAN": 78,
+    "SUB": 47,
+    "RSQRT": 47,
+    "CONV_2D": 45,
+    "TRANSPOSE": 44,
+    "CONCATENATION": 20,
+    "BATCH_MATMUL": 17,
+    "LOGISTIC": 15,
+    "DEPTHWISE_CONV_2D": 14,
+    "GELU": 14,
+    "SOFTMAX": 8,
+    "PAD": 4,
+    "MAX_POOL_2D": 2,
+    "RESIZE_NEAREST_NEIGHBOR": 2
+   },
+   "ops_to_check": {},
+   "rank_gt4": [],
+   "n_rank_gt4": 0,
+   "wide_dtype": [],
+   "dynamic_shape": [],
+   "inputs": [
+    [
+     "serving_default_x",
+     [
+      "1",
+      "36",
+      "24",
+      "32"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_time_feat",
+     [
+      "1",
+      "256"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_step_feat",
+     [
+      "1",
+      "256"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_global_onehot",
+     [
+      "1",
+      "3",
+      "145"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_local_onehot",
+     [
+      "1",
+      "15",
+      "85"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_pose_mask",
+     [
+      "1",
+      "144",
+      "96",
+      "1"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_pose_present",
+     [
+      "1"
+     ],
+     "float32"
+    ]
+   ],
+   "outputs": [
+    [
+     "serving_default_output_0_output",
+     [
+      "1",
+      "36",
+      "24",
+      "32"
+     ],
+     "float32"
+    ]
+   ],
+   "tensor_mb": 606.4
+  }
+ },
+ "dit-anime-cfg12": {
+  "cases": [
+   {
+    "seed": 0,
+    "pose": false,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 1.0967254638671875e-05,
+     "mean_abs": 9.260028769454543e-07,
+     "rel_l2": 9.100751643460494e-07,
+     "ref_absmean": 1.103625004730601
+    },
+    "tflite_vs_original": {
+     "max_abs": 1.3828277587890625e-05,
+     "mean_abs": 1.3442965436125419e-06,
+     "rel_l2": 1.2801721357017478e-06,
+     "ref_absmean": 1.103625004730601
+    }
+   },
+   {
+    "seed": 0,
+    "pose": true,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 1.0013580322265625e-05,
+     "mean_abs": 8.181652501830454e-07,
+     "rel_l2": 9.134928271867694e-07,
+     "ref_absmean": 0.9772042333620006
+    },
+    "tflite_vs_original": {
+     "max_abs": 1.0013580322265625e-05,
+     "mean_abs": 1.0328130554743748e-06,
+     "rel_l2": 1.0867737203504051e-06,
+     "ref_absmean": 0.9772042333620006
+    }
+   },
+   {
+    "seed": 1,
+    "pose": false,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 7.3909759521484375e-06,
+     "mean_abs": 8.52402351896402e-07,
+     "rel_l2": 1.0217922299350452e-06,
+     "ref_absmean": 0.8819768874476842
+    },
+    "tflite_vs_original": {
+     "max_abs": 8.344650268554688e-06,
+     "mean_abs": 1.3020785680937394e-06,
+     "rel_l2": 1.495467923381305e-06,
+     "ref_absmean": 0.8819768874476842
+    }
+   },
+   {
+    "seed": 1,
+    "pose": true,
+    "torch_gpu_friendly_vs_original": {
+     "max_abs": 8.58306884765625e-06,
+     "mean_abs": 8.264188703900867e-07,
+     "rel_l2": 1.018412117359595e-06,
+     "ref_absmean": 0.8572761684907635
+    },
+    "tflite_vs_original": {
+     "max_abs": 7.867813110351562e-06,
+     "mean_abs": 1.3306509540036672e-06,
+     "rel_l2": 1.5692243165409174e-06,
+     "ref_absmean": 0.8572761684907635
+    }
+   }
+  ],
+  "fp16_ranges": {
+   "max_abs_activation": 24.403900146484375,
+   "fp16_limit": 65504.0,
+   "top5": [
+    [
+     "bottleneck.7.k_proj",
+     24.403900146484375
+    ],
+    [
+     "up_middle.up",
+     13.885211944580078
+    ],
+    [
+     "bottleneck.6.k_proj",
+     13.742181777954102
+    ],
+    [
+     "bottleneck.7.v_proj",
+     12.92856502532959
+    ],
+    [
+     "bottleneck.5.k_proj",
+     11.956676483154297
+    ]
+   ]
+  },
+  "audit": {
+   "path": "dist/legit-dit-anime-cfg12.tflite",
+   "num_ops": 1146,
+   "op_histogram": {
+    "MUL": 296,
+    "RESHAPE": 155,
+    "ADD": 132,
+    "SLICE": 123,
+    "FULLY_CONNECTED": 83,
+    "MEAN": 78,
+    "SUB": 47,
+    "RSQRT": 47,
+    "CONV_2D": 45,
+    "TRANSPOSE": 44,
+    "CONCATENATION": 20,
+    "BATCH_MATMUL": 17,
+    "LOGISTIC": 15,
+    "DEPTHWISE_CONV_2D": 14,
+    "GELU": 14,
+    "SOFTMAX": 8,
+    "PAD": 4,
+    "MAX_POOL_2D": 2,
+    "RESIZE_NEAREST_NEIGHBOR": 2
+   },
+   "ops_to_check": {},
+   "rank_gt4": [],
+   "n_rank_gt4": 0,
+   "wide_dtype": [],
+   "dynamic_shape": [],
+   "inputs": [
+    [
+     "serving_default_x",
+     [
+      "1",
+      "36",
+      "24",
+      "32"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_time_feat",
+     [
+      "1",
+      "256"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_step_feat",
+     [
+      "1",
+      "256"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_global_onehot",
+     [
+      "1",
+      "3",
+      "145"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_local_onehot",
+     [
+      "1",
+      "15",
+      "85"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_pose_mask",
+     [
+      "1",
+      "144",
+      "96",
+      "1"
+     ],
+     "float32"
+    ],
+    [
+     "serving_default_pose_present",
+     [
+      "1"
+     ],
+     "float32"
+    ]
+   ],
+   "outputs": [
+    [
+     "serving_default_output_0_output",
+     [
+      "1",
+      "36",
+      "24",
+      "32"
+     ],
+     "float32"
+    ]
+   ],
+   "tensor_mb": 606.4
+  }
+ }
+}

@@ -41,16 +41,21 @@ VARIANTS = {
     # Vinca (Oleander's dense student: DiT blocks at the middle resolution too; 76.8M params) - same I/O as mask-refine
     "vinca": ("vinca/cfg8.safetensors", "legit-dit-vinca-cfg8"),
     "vinca-cfg4": ("vinca/cfg4.safetensors", "legit-dit-vinca-cfg4"),
+    # Anime Aspen Refine (HF bucket heyanzhuo/samples, train-anime-aspen-refine): 6-step / 12-step students, own vocabulary.
+    # `python -m legit_litert.anime --dest Legit-DiT` downloads the ema.pt files and writes these safetensors.
+    "anime-cfg6": ("anime/cfg6.safetensors", "legit-dit-anime-cfg6"),
+    "anime-cfg12": ("anime/cfg12.safetensors", "legit-dit-anime-cfg12"),
 }
 DEFAULT_VARIANTS = ["original", "maskrefine"]  # cfg4 is opt-in:  --variants original-cfg4 maskrefine-cfg4 vinca vinca-cfg4
 # number of sampling steps each variant is meant to be run with (the web demo reads this from the manifest)
-VARIANT_STEPS = {"original": 8, "maskrefine": 8, "original-cfg4": 4, "maskrefine-cfg4": 4, "vinca": 8, "vinca-cfg4": 4}
+VARIANT_STEPS = {"original": 8, "maskrefine": 8, "original-cfg4": 4, "maskrefine-cfg4": 4, "vinca": 8, "vinca-cfg4": 4,
+                 "anime-cfg6": 6, "anime-cfg12": 12}
 # model family of each variant (the web demo's "Aspen / Vinca" choice reads this from the manifest)
 VARIANT_FAMILY = {"original": "original", "maskrefine": "aspen", "original-cfg4": "original", "maskrefine-cfg4": "aspen",
-                  "vinca": "vinca", "vinca-cfg4": "vinca"}
+                  "vinca": "vinca", "vinca-cfg4": "vinca", "anime-cfg6": "anime", "anime-cfg12": "anime"}
 # The mask-refine (Feather Mix V2) students ship their own, larger attribute vocabulary (mask-refine/cache/attributes.json):
 # the one-hot sizes differ from the original students, so the web demo needs a separate attributes file + I/O spec.
-MASK_VARIANTS = {"maskrefine", "maskrefine-cfg4", "vinca", "vinca-cfg4"}
+MASK_VARIANTS = {"maskrefine", "maskrefine-cfg4", "vinca", "vinca-cfg4", "anime-cfg6", "anime-cfg12"}
 MASK_ATTRIBUTES_SRC = "mask-refine/cache/attributes.json"
 MASK_ATTRIBUTES_OUT = "attributes-maskrefine.json"
 
@@ -58,10 +63,15 @@ MASK_ATTRIBUTES_OUT = "attributes-maskrefine.json"
 VINCA_ATTRIBUTES_SRC = "vinca/cache/attributes.json"
 VINCA_ATTRIBUTES_OUT = "attributes-vinca.json"
 
+ANIME_ATTRIBUTES_SRC = "anime/cache/attributes.json"
+ANIME_ATTRIBUTES_OUT = "attributes-anime.json"
+
 
 def attributes_out(variant, source: Path) -> str:
     """Vocabulary file a variant uses.  Vinca ships its own ``cache/attributes.json``; while it is byte-identical to the
     mask-refine one (true so far) both families share ``attributes-maskrefine.json`` - otherwise Vinca gets its own file."""
+    if variant.startswith("anime"):
+        return ANIME_ATTRIBUTES_OUT
     if variant.startswith("vinca"):
         a, b = source / VINCA_ATTRIBUTES_SRC, source / MASK_ATTRIBUTES_SRC
         if a.exists() and b.exists() and a.read_bytes() != b.read_bytes():
@@ -141,7 +151,11 @@ def main(argv=None):
         ckpt = {k: a.source / v[0] for k, v in VARIANTS.items()}
         if not a.no_download:
             for v in a.variants:
-                fetch.download(VARIANTS[v][0], a.source)
+                if v.startswith("anime"):
+                    from legit_litert.anime import fetch_anime
+                    fetch_anime(a.source, (v.split("-")[1],))
+                else:
+                    fetch.download(VARIANTS[v][0], a.source)
         vae_dir = a.source / "vae"
         schema_path = a.source / "cache" / "attributes.json"
 
@@ -157,6 +171,7 @@ def main(argv=None):
                 print(f"[dit:{v} batch {B}] {ckpt[v]}", flush=True)
                 sd, run, md = read_checkpoint(ckpt[v])
                 spec = DiTSpec.from_state(sd, run)
+                n_params = sum(t.numel() for t in sd.values())
                 del sd
                 out = convert_dit(ckpt[v], a.out / f"{name}.tflite", a.gelu_approx, a.lightweight, batch=B)
                 files = [out]
@@ -173,6 +188,18 @@ def main(argv=None):
                 if B > 1:
                     continue   # the I/O spec below is per-sample; a batched file only adds a leading dimension
                 io = dit_io(spec)
+                if v.startswith("anime"):
+                    n = VARIANT_STEPS[v]
+                    io["sampling"].update(steps=n, times=f"3u/(1+2u), u = linspace(1,0,{n + 1});  dt = t_i - t_{{i+1}}")
+                    io["guidance"] = {"attribute_cfg": 3.0, "pose_guidance": 1.5,
+                                      "note": "baked into the weights (the anime web feed runs without a silhouette: pose_present = 0)"}
+                    m = manifest.setdefault("models", {}).setdefault("anime", {
+                        "name": "Anime Aspen Refine", "hf": "bucket heyanzhuo/samples : train-anime-aspen-refine/{cfg6,cfg12}/ema.pt",
+                        "note": "EMA of the refined anime students (HF bucket); 6-step (cfg6) and 12-step (cfg12), vocabulary attributes-anime.json, "
+                                "decoded with the ORIGINAL TAEF2 (legit-taef2-base-decoder.tflite)",
+                        "params": n_params, "source_sha256": {}})
+                    m["source_sha256"][VARIANTS[v][0].split("/")[-1]] = md.get("source_sha256")
+                    m["checkpoint_step"] = {**m.get("checkpoint_step", {}), VARIANTS[v][0].split("/")[-1]: md.get("checkpoint_step")}
                 if v in MASK_VARIANTS:
                     # own vocabulary -> own I/O spec; the top-level "dit" keeps describing the original students
                     io["attributes"] = attributes_out(v, a.source)
@@ -192,21 +219,31 @@ def main(argv=None):
         print(f"[taef2:{a.taef2_variant}]", weights, flush=True)
         for B in a.batch:
             for part, f in convert_taef2(taef2_dir, a.out, tuple(spec_hw), want, a.lightweight, a.taef2_variant, batch=B).items():
+                if a.taef2_variant == "base":
+                    # the original madebyollin/taef2 (used by the anime students) must never overwrite the distilled files
+                    f = f.rename(f.with_name(f.name.replace("legit-taef2-", "legit-taef2-base-", 1)))
                 manifest["files"][f.name] = {"kind": f"taef2-{part}", "bytes": f.stat().st_size, "sha256": sha256(f),
                                              "taef2_variant": a.taef2_variant, **({"batch": B} if B > 1 else {})}
         info = manifest.setdefault("taef2", {})
+        if a.taef2_variant == "base":
+            # keep the distilled TAEF2's description untouched, record the original one next to it
+            info["base"] = {"source": "https://huggingface.co/madebyollin/taef2 (MIT) - the ORIGINAL tiny autoencoder, used by the anime students",
+                            "files": {"decoder": "legit-taef2-base-decoder.tflite", "encoder": "legit-taef2-base-encoder.tflite"},
+                            "weights": {part: {"variant": "base", "file": weights.name, "sha256": sha256(weights)} for part in want}}
+            want = ()
         # a partial re-conversion (e.g. decoder only) must not claim the other half came from the same weights
         info.setdefault("weights", {})
         for part in want:
             info["weights"][part] = {"variant": a.taef2_variant, "file": weights.name, "sha256": sha256(weights)}
-        info.update({
-            "source": ("heyanzhuo/Legit-DiT taef2-distill.safetensors (TAEF2 decoder fine-tuned on Legit-DiT data; "
-                       "encoder weights identical to madebyollin/taef2, MIT)" if a.taef2_variant == "distill"
-                       else "https://huggingface.co/madebyollin/taef2 (MIT)"),
-            "decoder": {"input": "latent NHWC normalised (1,H,W,32) - same tensor the DiT outputs", "output": "RGB NHWC ~[-1,1] (not clamped)"},
-            "encoder": {"input": "RGB NHWC in [-1,1]", "output": "normalised latent NHWC"},
-            "note": "same latent API as the FLUX.2 VAE; no BatchNorm folding needed (taef2 is trained on the normalised latent)",
-        })
+        if a.taef2_variant != "base":
+          info.update({
+              "source": ("heyanzhuo/Legit-DiT taef2-distill.safetensors (TAEF2 decoder fine-tuned on Legit-DiT data; "
+                         "encoder weights identical to madebyollin/taef2, MIT)" if a.taef2_variant == "distill"
+                         else "https://huggingface.co/madebyollin/taef2 (MIT)"),
+              "decoder": {"input": "latent NHWC normalised (1,H,W,32) - same tensor the DiT outputs", "output": "RGB NHWC ~[-1,1] (not clamped)"},
+              "encoder": {"input": "RGB NHWC in [-1,1]", "output": "normalised latent NHWC"},
+              "note": "same latent API as the FLUX.2 VAE; no BatchNorm folding needed (taef2 is trained on the normalised latent)",
+          })
 
     if a.parts and any(x.startswith("vae") for x in a.parts):
         want = tuple(x.split("-")[1] for x in a.parts if x.startswith("vae"))
@@ -230,6 +267,9 @@ def main(argv=None):
     if schema_path and schema_path.exists():
         shutil.copy(schema_path, a.out / "attributes.json")
         manifest["attributes"] = Schema.load(schema_path).describe()
+    anime_schema = a.source / ANIME_ATTRIBUTES_SRC
+    if not a.tiny and any(v.startswith("anime") for v in a.variants) and anime_schema.exists():
+        shutil.copy(anime_schema, a.out / ANIME_ATTRIBUTES_OUT)
     mask_schema = a.source / MASK_ATTRIBUTES_SRC
     if not a.tiny and any(v in MASK_VARIANTS for v in a.variants) and mask_schema.exists():
         shutil.copy(mask_schema, a.out / MASK_ATTRIBUTES_OUT)   # the vocabulary lives in that file, not in the manifest
