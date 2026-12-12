@@ -14,7 +14,7 @@
  */
 import type { Manifest } from "./assets";
 import { currentModel } from "./model";
-import { batchName, DECODER_FILES, feedFile, hqFile, type FeedFlavor, type HqKind } from "./config";
+import { batchName, decoderFile, feedFile, hqFile, type FeedFlavor, type HqKind } from "./config";
 
 export type PrecisionPref = "auto" | "fp16" | "fp32";
 export interface BenchRow {
@@ -142,8 +142,8 @@ export function footprintMB(m: Manifest, flavor: FeedFlavor, b: number, precisio
   const dit = f(batchName(feedFile(flavor), b)) ?? f(feedFile(flavor));
   const weights = (dit?.bytes ?? 250e6) / MB;
   const acts = (act(feedFile(flavor), 40 * MB) * b * k * 1.5) / MB;
-  const dec1 = f(DECODER_FILES.taef2), decB = b > 1 ? f(batchName(DECODER_FILES.taef2, b)) : undefined;
-  const decoder = ((dec1?.bytes ?? 6e6) + act(DECODER_FILES.taef2, 80 * MB) * k * (1 + (decB ? b : 0)) + (decB?.bytes ?? 0)) / MB;
+  const dec1 = f(decoderFile(currentModel())), decB = b > 1 ? f(batchName(decoderFile(currentModel()), b)) : undefined;
+  const decoder = ((dec1?.bytes ?? 6e6) + act(decoderFile(currentModel()), 80 * MB) * k * (1 + (decB ? b : 0)) + (decB?.bytes ?? 0)) / MB;
   const h8 = hq === "cfg8" ? f(hqFile(flavor, "cfg8")) : undefined;
   const hqSep = h8 ? (h8.bytes + (h8.act_peak_bytes ?? 40 * MB) * k) / MB : 0;
   const overhead = 256;

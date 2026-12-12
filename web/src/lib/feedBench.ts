@@ -9,7 +9,8 @@
  * models are deleted afterwards, and a compile / run failure (e.g. out of GPU memory) stops the sweep at that size.
  */
 import { ditIo, loadWeights, type Manifest } from "./assets";
-import { DECODER_FILES, FEED_STEPS, batchName, feedFile, feedVariantKey, type FeedFlavor, type HqKind } from "./config";
+import { currentModel } from "./model";
+import { decoderFile, feedSteps, batchName, feedFile, feedVariantKey, type FeedFlavor, type HqKind } from "./config";
 import { availableBatches, benchKey, footprintMB, type BenchRow, type BenchSummary } from "./feedPerf";
 import { Pipeline, ensureRuntime, flowSchedule, gaussianNoise, timeFeatures, webgpuUsable, type BackendChoice, type Loaded } from "./pipeline";
 import type { Vocab } from "./attributes";
@@ -40,12 +41,12 @@ export async function runFeedBench(o: BenchOptions): Promise<BenchSummary> {
   const io = ditIo(manifest, feedVariantKey(flavor));
   const [, H, W, C] = io.latent_nhwc, [, MH, MW] = io.pose_mask_nhwc;
   const per = H * W * C;
-  const times = flowSchedule(FEED_STEPS, io.sampling.shift);
+  const times = flowSchedule(feedSteps(currentModel()), io.sampling.shift);
 
   const maxB = Math.max(...availableBatches(manifest, flavor));
   // the dummy cards: distinct noise / time per slot, an attribute id per field, no pose mask
   const slot = (k: number) => {
-    const t = times[k % FEED_STEPS], dt = Math.fround(times[k % FEED_STEPS] - times[(k % FEED_STEPS) + 1]);
+    const t = times[k % feedSteps(currentModel())], dt = Math.fround(times[k % feedSteps(currentModel())] - times[(k % feedSteps(currentModel())) + 1]);
     const gl = io.global_onehot[1] * io.global_onehot[2], ll = io.local_onehot[1] * io.local_onehot[2];
     const gOne = new Float32Array(gl), lOne = new Float32Array(ll);
     for (let f = 0; f < io.global_onehot[1]; f++) gOne[f * io.global_onehot[2] + 1 + ((k + f) % 3)] = 1;
@@ -81,7 +82,7 @@ export async function runFeedBench(o: BenchOptions): Promise<BenchSummary> {
   let ref: Float32Array[] = [];
   const latents = slots.map((s) => s.x);
   try {
-    dec1 = (await compile(DECODER_FILES.taef2, "decoder b1", 1)).l;
+    dec1 = (await compile(decoderFile(currentModel()), "decoder b1", 1)).l;
     const dec = (l: Loaded, n: number) => { const cat = new Float32Array(n * per); latents.slice(0, n).forEach((x, i) => cat.set(x, i * per)); return pipe.run(l, { latent: [cat, [n, H, W, C]] }); };
 
     for (const B of availableBatches(manifest, flavor)) {
@@ -108,7 +109,7 @@ export async function runFeedBench(o: BenchOptions): Promise<BenchSummary> {
         }
         o.onStatus(`decoder b${B}: timing…`);
         row.decSingle = await time(async () => { for (let i = 0; i < B; i++) await dec(dec1!, 1); }, 3);
-        const decFile = batchName(DECODER_FILES.taef2, B);
+        const decFile = batchName(decoderFile(currentModel()), B);
         if (B > 1 && manifest.files[decFile]) {
           decN = (await compile(decFile, `decoder b${B}`, B)).l;
           row.decBatched = await time(() => dec(decN!, B), 3);
@@ -127,9 +128,9 @@ export async function runFeedBench(o: BenchOptions): Promise<BenchSummary> {
     try { dec1?.model.delete(); } catch { /* gone */ }
   }
 
-  // cost of one finished card = FEED_STEPS DiT sample-steps + one decode
+  // cost of one finished card = feedSteps(currentModel()) DiT sample-steps + one decode
   const tol = precision === "fp16" ? 0.25 : 1e-3;
-  const cost = (r: BenchRow) => FEED_STEPS * r.perSample + (r.decBatched && r.batch > 1 ? Math.min(r.decBatched, r.decSingle) : r.decSingle) / r.batch;
+  const cost = (r: BenchRow) => feedSteps(currentModel()) * r.perSample + (r.decBatched && r.batch > 1 ? Math.min(r.decBatched, r.decSingle) : r.decSingle) / r.batch;
   const ok = rows.filter((r) => !r.skipped && r.ms > 0 && (r.batch === 1 || r.maxDiff <= tol));
   const base = ok.find((r) => r.batch === 1);
   let best = 1;
@@ -140,4 +141,4 @@ export async function runFeedBench(o: BenchOptions): Promise<BenchSummary> {
   return { key: benchKey(g.adapter ?? "", precision, flavor), at: Date.now(), precision, backend, rows, best };
 }
 
-export const benchCost = (r: BenchRow) => FEED_STEPS * r.perSample + (r.decBatched && r.batch > 1 ? Math.min(r.decBatched, r.decSingle) : r.decSingle) / r.batch;
+export const benchCost = (r: BenchRow) => feedSteps(currentModel()) * r.perSample + (r.decBatched && r.batch > 1 ? Math.min(r.decBatched, r.decSingle) : r.decSingle) / r.batch;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pretty } from "../lib/attributes";
-import { HQ_STEPS } from "../lib/config";
+import { feedSteps, hqSteps, isAnime } from "../lib/config";
 import type { FeedEngine } from "../lib/engine";
 import { bestUrl, quality, type FeedItem } from "../lib/feed";
 
@@ -149,8 +149,9 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio, onRate
   const r = item.rstage;
   const failed = r === "error";
   const working = !failed && q < 2;
-  const stepsText = r === "wait-model" ? (item.rmsg ?? "waiting for the 8-step model…") : r === "decoding" ? "decoding…" : `${item.rstep}/${HQ_STEPS}`;
-  const mobileStatus = q === 2 ? `8-step ✓ · ${item.rw ?? 192}×${item.rh ?? 288}` : failed ? "8-step failed" : r === "wait-model" ? (item.rmsg ?? "loading 8-step…") : r === "decoding" ? "8-step · decoding…" : `8-step ${item.rstep}/${HQ_STEPS}`;
+  const HQ_STEPS = hqSteps(item.variant), PREVIEW_STEPS = feedSteps(item.variant), anime = isAnime(item.variant);
+  const stepsText = r === "wait-model" ? (item.rmsg ?? `waiting for the ${HQ_STEPS}-step model…`) : r === "decoding" ? "decoding…" : `${item.rstep}/${HQ_STEPS}`;
+  const mobileStatus = q === 2 ? `${HQ_STEPS}-step ✓ · ${item.rw ?? 192}×${item.rh ?? 288}` : failed ? `${HQ_STEPS}-step failed` : r === "wait-model" ? (item.rmsg ?? `loading ${HQ_STEPS}-step…`) : r === "decoding" ? `${HQ_STEPS}-step · decoding…` : `${HQ_STEPS}-step ${item.rstep}/${HQ_STEPS}`;
 
   const download = useCallback(() => {
     if (!url) return;
@@ -205,13 +206,13 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio, onRate
               <button className="chip" onClick={onClose} aria-label="close">✕</button>
             </div>
             <ul className="mt-3 space-y-2 text-xs">
-              <li className="flex items-center gap-2 text-zinc-300"><Dot on />4-step preview <span className="text-zinc-500">cfg4 · TAEF2</span></li>
-              <li className="flex items-center gap-2 text-zinc-300"><Dot on={!!item.hq} busy={!item.hq && !failed} />8-step image
-                <span className="text-zinc-500">{item.hq ? `${engine.hqKind === "cfg8" ? "cfg8" : "cfg4×8"} · TAEF2` : failed ? "failed" : stepsText}</span></li>
+              <li className="flex items-center gap-2 text-zinc-300"><Dot on />{PREVIEW_STEPS}-step preview <span className="text-zinc-500">{anime ? "cfg6 · TAEF2 (original)" : "cfg4 · TAEF2"}</span></li>
+              <li className="flex items-center gap-2 text-zinc-300"><Dot on={!!item.hq} busy={!item.hq && !failed} />{HQ_STEPS}-step image
+                <span className="text-zinc-500">{item.hq ? `${anime ? (engine.hqKind === "cfg8" ? "cfg12" : "cfg6×12") : engine.hqKind === "cfg8" ? "cfg8" : "cfg4×8"} · TAEF2` : failed ? "failed" : stepsText}</span></li>
             </ul>
             {failed && (
               <div className="mt-2 rounded-lg bg-red-500/10 p-2 text-[11px] text-red-300">
-                <p className="break-words">{item.rmsg ?? "8-step generation failed"}</p>
+                <p className="break-words">{item.rmsg ?? `${HQ_STEPS}-step generation failed`}</p>
                 <button className="chip mt-1.5 !py-0.5" onClick={() => setTries((n) => n + 1)}>Retry</button>
               </div>
             )}
@@ -221,7 +222,7 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio, onRate
           <div className="card">
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               {Object.entries(item.labels.global).map(([k, v]) => <span key={k} className="chip" title={pretty(k)}>{pretty(v)}</span>)}
-              {Object.entries(item.labels.local).map(([k, v]) => <span key={k} className="chip !bg-transparent" title={pretty(k)}>{pretty(k).replace(/^(garment|hosiery|shoe|leg) /, "")}: {pretty(v)}</span>)}
+              {Object.entries(item.labels.local).map(([k, v]) => <span key={k} className="chip !bg-transparent" title={pretty(k)}>{pretty(k).replace(/^(garment|hosiery|shoe|leg|anime) /, "")}: {pretty(v)}</span>)}
             </div>
           </div>
 
@@ -232,7 +233,7 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio, onRate
           <div className="flex gap-2">
             <button className="chip flex-1 py-2 text-sm" onClick={() => go(-1)} disabled={!onPrev}>←</button>
             <button className="chip flex-[2] py-2 text-sm" onClick={download}>Save {q === 2 ? "PNG" : "preview"}</button>
-            <button className="chip flex-[2] py-2 text-sm" onClick={() => onStudio(item)}>Edit in Studio</button>
+            {!anime && <button className="chip flex-[2] py-2 text-sm" onClick={() => onStudio(item)}>Edit in Studio</button>}
             <button className="chip flex-1 py-2 text-sm" onClick={() => go(1)} disabled={!onNext}>→</button>
           </div>
         </div>
@@ -249,7 +250,7 @@ export function Viewer({ item, engine, onClose, onPrev, onNext, onStudio, onRate
         {failed && <button className="chip !py-2.5 text-sm" onClick={() => setTries((n) => n + 1)}>Retry</button>}
         <button className="chip !px-3.5 !py-2.5 text-base leading-none" onClick={() => go(1)} disabled={!onNext} aria-label="next">›</button>
         <button className="chip !py-2.5 text-sm" onClick={download}>Save</button>
-        <button className="chip !py-2.5 text-sm" onClick={() => onStudio(item)}>Studio</button>
+        {!anime && <button className="chip !py-2.5 text-sm" onClick={() => onStudio(item)}>Studio</button>}
       </div>
     </div>
   );

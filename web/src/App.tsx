@@ -9,7 +9,7 @@ import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 import { FeedInferenceSection, FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
 import { BUILD, applyUpdate, buildLabel, dismissJustUpdated, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
 import { getSettings } from "./lib/source";
-import { getModel, setModel, subscribeModel } from "./lib/model";
+import { getDomain, getModel, setDomain, setModel, subscribeModel } from "./lib/model";
 import { ModelPicker } from "./components/ModelPicker";
 
 interface Dl { loaded: number; total: number; phase: string; note?: string }
@@ -59,6 +59,8 @@ export default function App() {
         const p = new Pipeline(m, v); p.log = log; pipe.current = p;
         // a release without Vinca (or a stale saved manifest): use Aspen for this session, keep the saved choice
         if (!modelAvailable(m, getModel())) setModel("maskrefine", false);
+        // same for the anime feed (a release / saved manifest without the anime files)
+        if (getDomain() === "anime" && !modelAvailable(m, "anime")) setDomain("leg", false);
         setManifest(m); setVocab(v);
         setLabels((l) => sanitize(v, l));
       };
