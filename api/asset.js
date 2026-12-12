@@ -47,6 +47,14 @@ const ALLOWED = new Set([
   "verify_report_batch_vinca.json",
   "fp16_sim_aspen.json", // fp16 proxy check of the Aspen DiT (same method as the Vinca one)
   "fp16_sim_vinca.json", // fp16 proxy check of the Vinca DiT (float16 vs float32 on CPU)
+  // Anime Aspen Refine (HF bucket heyanzhuo/samples): 6-step feed student, 12-step student, own vocabulary, ORIGINAL TAEF2
+  "legit-dit-anime-cfg6.tflite",
+  "legit-dit-anime-cfg12.tflite",
+  "attributes-anime.json",
+  "legit-taef2-base-decoder.tflite",
+  "legit-taef2-base-encoder.tflite",
+  "verify_report_anime-cfg6_anime-cfg12.json",
+  "verify_report_taef2_base.json",
   "legit-taef2-decoder-b2.tflite",
   "legit-taef2-decoder-b4.tflite",
   "verify_report_batch_dit.json",
