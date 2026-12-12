@@ -57,7 +57,7 @@ if (s1.ready < wantReady) { console.log("TIMEOUT waiting for feed images"); awai
 // open the first ready card
 const id = await page.evaluate(() => window.__feed.store.items.find((x) => x.state === "ready").id);
 console.log(el(), "opening card", id);
-await page.evaluate((id) => { [...document.querySelectorAll("button[aria-label]")].find((b) => b.getAttribute("aria-label") === window.__feed.store.items[id].title && (b.style.translate || b.style.transform.includes("translate")))?.click(); }, id).catch(() => {});
+await page.evaluate((id) => { [...document.querySelectorAll("[role=button][aria-label]")].find((b) => b.getAttribute("aria-label") === window.__feed.store.items[id].title && (b.style.translate || b.style.transform.includes("translate")))?.click(); }, id).catch(() => {});
 await page.waitForTimeout(1500);
 await shot("viewer-0-preview.png");
 let lastV = "";

@@ -3,13 +3,13 @@ import { Feed } from "./components/Feed";
 import type { FeedItem } from "./lib/feed";
 import { clearWeightCache, fetchJson, getCachedJson, type Manifest, type Progress } from "./lib/assets";
 import { GROUPS, PRESETS, pretty, randomLabels, sanitize, sortedFields, type Labels, type Vocab } from "./lib/attributes";
-import { REPO_URL, RELEASE_PAGE, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, MASK_ATTRIBUTES_FILE, MODEL_LABEL, modelAvailable, type DecoderKind, type Variant } from "./lib/config";
+import { REPO_URL, RELEASE_PAGE, feedSteps, hqSteps, probeAssetBase, DECODER_FILES, DECODER_LABEL, DEFAULT_DECODER, MASK_ATTRIBUTES_FILE, MODEL_LABEL, modelAvailable, type DecoderKind, type Variant } from "./lib/config";
 import { Pipeline, defaultLowMemory, runtimeInfo, webgpuUsable, type BackendChoice } from "./lib/pipeline";
 import { MaskEditor, type MaskHandle } from "./components/MaskEditor";
 import { FeedInferenceSection, FeedSettingsSection, OfflineSettings, Sheet, SourceSettings } from "./components/Settings";
 import { BUILD, applyUpdate, buildLabel, dismissJustUpdated, getPwa, promptInstall, subscribePwa } from "./lib/pwa";
 import { getSettings } from "./lib/source";
-import { getDomain, getModel, setDomain, setModel, subscribeModel } from "./lib/model";
+import { currentModel, getDomain, getModel, setDomain, setModel, subscribeModel } from "./lib/model";
 import { ModelPicker } from "./components/ModelPicker";
 
 interface Dl { loaded: number; total: number; phase: string; note?: string }
@@ -25,6 +25,7 @@ export default function App() {
   const [feedSeen, setFeedSeen] = useState(() => location.hash === "#feed");
   /** the generation model: Aspen (`maskrefine`, default) or Vinca – both mask-refine students (Settings / Studio / feed bar) */
   const variant: Variant = useSyncExternalStore(subscribeModel, getModel);
+  const feedModel: Variant = useSyncExternalStore(subscribeModel, currentModel);
   const [decoder, setDecoder] = useState<DecoderKind>(DEFAULT_DECODER);
   // ?backend=wasm|webgpu  ?precision=fp32|fp16  ?lowmem=1  – handy for support / testing
   const qp = useMemo(() => new URLSearchParams(location.search), []);
@@ -193,7 +194,7 @@ export default function App() {
           </nav>
         </div>
         <p className={`mt-1 text-xs text-zinc-400 sm:text-sm ${mode === "feed" ? "hidden sm:block" : "line-clamp-2 sm:line-clamp-none"}`}>{mode === "feed"
-          ? "Endless feed: 4-step distilled previews, tap an image to re-generate it in 8 steps – all in your browser, installable and usable offline."
+          ? `Endless feed: ${feedSteps(feedModel)}-step distilled previews, tap an image to re-generate it in ${hqSteps(feedModel)} steps – all in your browser, installable and usable offline.`
           : "8-step CFG-distilled DiT + TAEF2 / FLUX.2 VAE decoder, running fully in your browser. Weights stream from the GitHub pre-release."}</p>
       </header>
       {settingsOpen && (

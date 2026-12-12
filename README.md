@@ -62,6 +62,30 @@ HF 的 `mask-refine/` 在 `04750d6f`(“Update Willow and Aspen EMA and compare 
 
 重新转换并替换 release 的命令与上一节(Mask Refine 更新)相同,另外 `python legit_litert/verify.fp16_sim` 可复现 fp16 数字。
 
+## Anime Aspen Refine(HF bucket `heyanzhuo/samples`,`train-anime-aspen-refine/`)
+
+anime 域的学生模型:网络家族与 Aspen 相同(ConvNeXt 在 18×12,DiT 块在 9×6,I/O 相同),但宽度 / 深度更大(208 / 416 / 704,深度 3 / 4 / 8,11 头,**88.6M** 参数),词表独立(`attributes-anime.json`:3 个 global + 15 个 local 字段,`anime_outfit` 144 种、`anime_hair_style` 84 种 …),**不带 pose 剪影**(网页里始终 `pose_present = 0`)。权重是训练 checkpoint `ema.pt`,`legit_litert/anime.py` 把它改写成带 `run` 配置元数据的 safetensors,之后走和 Aspen 同一套转换 / 校验脚本。
+
+| 文件(pre-release `v0.1.0-pre`) | 说明 | 大小 |
+|---|---|---|
+| `legit-dit-anime-cfg6.tflite` | **cfg6**(6 步,step 12000):feed 预览 | 355 MB |
+| `legit-dit-anime-cfg12.tflite` | **cfg12**(12 步,step 16000):打开卡片后的精修 | 355 MB |
+| `attributes-anime.json` | anime 词表 | 17 KB |
+| `legit-taef2-base-decoder.tflite` / `-encoder.tflite` | **原版 TAEF2**(madebyollin/taef2,未蒸馏)——anime 必须用它解码,leg 的 `legit-taef2-decoder` 是在腿部数据上蒸馏过的 | 5.7 MB |
+| `verify_report_anime-cfg6_anime-cfg12.json`, `verify_report_taef2_base.json` | tflite vs PyTorch:max abs ≤ 1.4e-5 | |
+
+* **网页**:feed 顶栏新增 **🦵 Legs / 🎀 Anime** 开关(`?domain=anime` 也可;选择存在 localStorage)。Anime 域有自己的:无尽流卡片生成(`web/src/lib/animefeed.ts`,随机角色 + 主题 chips School / Maid & lolita / Fantasy / Kimono / Cozy / Retro 90s)、For-you 口味模型(独立存储,`foryou.ts`)、6 步预览 + 12 步精修(`cfg12`,低内存模式下 `cfg6×12`)、原版 TAEF2 解码。词表只在切到 anime 时才下载;权重按 manifest 的 sha256 缓存。Studio 暂时只支持 leg 模型(anime 的 Studio 以后再做),batch 版(`-b2/-b4`)也没有转 anime,所以 anime feed 的 batch 固定为 1。
+* **实测(沙箱 CPU / Wasm,无 GPU)**:`web/scripts/feed-test.mjs --q domain=anime` 端到端:cfg6 编译 1 s,一张 6 步预览约 5 s,点开后 12 步精修 + 解码成功并得到 PNG;leg feed 回归测试(Aspen cfg4 → cfg4×8)同样通过。WebGPU 的速度 / 画质没有实测。
+* 重新转换并替换 release:
+
+```bash
+python -m legit_litert.anime --dest Legit-DiT          # 下载 ema.pt 并改写为 safetensors
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants anime-cfg6 anime-cfg12 --no-download --merge-manifest
+python scripts/convert.py --source Legit-DiT --out dist --parts taef2 --taef2-variant base --no-download --merge-manifest   # 原版 TAEF2
+python scripts/verify.py --source Legit-DiT --out dist --variants anime-cfg6 anime-cfg12 --dit-only
+GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-anime-*.tflite dist/attributes-anime.json dist/manifest.json   # 权重在前,manifest 最后
+```
+
 ## Vinca(新蒸馏架构,HF `vinca/`)
 
 HF 新增 `vinca/`:**Vinca**(Oleander 的稠密学生,76.8M 参数)的两个蒸馏——`vinca/cfg8.safetensors`(8 步,step 6400)和 `vinca/cfg4.safetensors`(4 步,step 4800,也可跑 8 步)。与 Aspen(61.1M)相比,**DiT 块不只在最低分辨率(9×6)**,在**中间分辨率(18×12)也有**(`widths 192/512/768`,`depths 2/1/6`,中间层 8 头 / MLP 1536),所以细节(裙摆、袜口轮廓)更利落,代价是约 25% 的算力。I/O、词表(`vinca/cache/attributes.json` 与 mask-refine 的**逐字节相同**,共用 `attributes-maskrefine.json`)、采样方式都与 Aspen 一样,所以网页引擎不用改接口。
