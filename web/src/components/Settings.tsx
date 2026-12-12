@@ -105,7 +105,7 @@ export function FeedInferenceSection({ manifest, maskReady, studioPrecision, cho
   const budget = budgetMB(perf);
   const summary = perf.bench.find((b) => b.key === benchKey(adapter, effPrec, flavor));
   const f16Missing = !!gpu?.ok && !gpu.f16;
-  const dlBytes = manifest ? avail.filter((b) => b > 1).reduce((n, b) => n + (manifest.files[batchName(feedFile(flavor), b)]?.bytes ?? 0) + (manifest.files[batchName("legit-taef2-decoder.tflite", b)]?.bytes ?? 0), 0) : 0;
+  const dlBytes = manifest ? avail.filter((b) => b > 1).reduce((n, b) => n + (manifest.files[batchName(feedFile(flavor), b)]?.bytes ?? 0) + (manifest.files[batchName(decoderFile(model), b)]?.bytes ?? 0), 0) : 0;
 
   const run = async () => {
     if (!manifest || bench.running) return;
@@ -349,8 +349,12 @@ const MODEL_ROWS: { file: string; title: string; note: string; model?: "maskrefi
   ]),
   { file: DECODER_FILES.taef2, title: "TAEF2 decoder", note: "tiny latent → image decoder (feed + Studio)" },
   { file: FEED_DIT_FILE.anime, title: "Anime feed model · Anime Aspen cfg6", note: "anime endless feed (6-step previews)", model: "anime" },
+  { file: batchName(FEED_DIT_FILE.anime, 2), title: "Anime feed ×2 batch", note: "optional – 2 anime cards per GPU call (Feed inference)", model: "anime" },
+  { file: batchName(FEED_DIT_FILE.anime, 4), title: "Anime feed ×4 batch", note: "optional – 4 anime cards per GPU call (Feed inference)", model: "anime" },
   { file: DIT_FILE.anime, title: "Anime refine · Anime Aspen cfg12", note: "12-step refine when an anime card is opened (or cfg6×12 in low-memory mode)", model: "anime" },
   { file: ANIME_DECODER_FILE, title: "Anime decoder · original TAEF2", note: "the undistilled TAEF2 decoder the anime students are decoded with", model: "anime" },
+  { file: batchName(ANIME_DECODER_FILE, 2), title: "Anime decoder ×2 batch", note: "optional – decodes 2 anime cards at once", model: "anime" },
+  { file: batchName(ANIME_DECODER_FILE, 4), title: "Anime decoder ×4 batch", note: "optional – decodes 4 anime cards at once", model: "anime" },
   ...VARIANTS.map((v) => ({ file: DIT_FILE[v], title: `Studio · ${MODEL_LABEL[v]} cfg8`, note: "best 8-step quality, optional pose silhouette", model: v })),
   { file: DECODER_FILES.vae, title: "FLUX.2 VAE decoder", note: "sharpest decoder (Studio)" },
 ];

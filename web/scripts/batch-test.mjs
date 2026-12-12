@@ -1,5 +1,5 @@
 // Batched feed end-to-end in headless Chromium (Wasm or WebGPU backend).
-//   PW_DIR=/path/with/playwright-core node scripts/batch-test.mjs --mode parity [--backend wasm] [--batch 4] [--cards 4] [--model aspen|vinca]
+//   PW_DIR=/path/with/playwright-core node scripts/batch-test.mjs --mode parity [--backend wasm] [--batch 4] [--cards 4] [--model aspen|vinca|anime]
 //   PW_DIR=... node scripts/batch-test.mjs --mode bench [--backend wasm]
 // parity: the same pinned feed (?feedseed) is generated with batch 1 and with batch N; the first cards must come out the same
 //         (pixel diff) – this exercises slot bookkeeping, padding, mixed steps per slot and the batched decoder.
@@ -11,7 +11,7 @@ const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i < 0 ?
 const url = arg("url", "http://localhost:4173"), mode = arg("mode", "parity"), backend = arg("backend", "wasm");
 const N = +arg("batch", 4), cards = +arg("cards", 4), timeout = +arg("timeout", 1500) * 1000;
 const prec = arg("precision", "fp32");
-const model = arg("model", "aspen"); // aspen | vinca
+const model = arg("model", "aspen"); // aspen | vinca | anime
 
 const browser = await chromium.launch({
   headless: true,
