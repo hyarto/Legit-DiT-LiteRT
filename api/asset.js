@@ -54,6 +54,7 @@ const ALLOWED = new Set([
   "legit-taef2-base-decoder.tflite",
   "legit-taef2-base-encoder.tflite",
   "verify_report_anime-cfg6_anime-cfg12.json",
+  "fp16_sim_anime.json", // fp16 proxy check of the anime DiTs: full 6 / 12-step trajectories, float16 vs float32 on CPU
   "verify_report_taef2_base.json",
   "legit-taef2-decoder-b2.tflite",
   "legit-taef2-decoder-b4.tflite",

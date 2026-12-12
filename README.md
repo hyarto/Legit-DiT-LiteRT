@@ -76,6 +76,9 @@ anime 域的学生模型:网络家族与 Aspen 相同(ConvNeXt 在 18×12,DiT �
 
 * **网页**:feed 顶栏新增 **🦵 Legs / 🎀 Anime** 开关(`?domain=anime` 也可;选择存在 localStorage)。Anime 域有自己的:无尽流卡片生成(`web/src/lib/animefeed.ts`,随机角色 + 主题 chips School / Maid & lolita / Fantasy / Kimono / Cozy / Retro 90s)、For-you 口味模型(独立存储,`foryou.ts`)、6 步预览 + 12 步精修(`cfg12`,低内存模式下 `cfg6×12`)、原版 TAEF2 解码。词表只在切到 anime 时才下载;权重按 manifest 的 sha256 缓存。Studio 暂时只支持 leg 模型(anime 的 Studio 以后再做),batch 版(`-b2/-b4`)也没有转 anime,所以 anime feed 的 batch 固定为 1。
 * **实测(沙箱 CPU / Wasm,无 GPU)**:`web/scripts/feed-test.mjs --q domain=anime` 端到端:cfg6 编译 1 s,一张 6 步预览约 5 s,点开后 12 步精修 + 解码成功并得到 PNG;leg feed 回归测试(Aspen cfg4 → cfg4×8)同样通过。WebGPU 的速度 / 画质没有实测。
+* **核对(与 bucket 当前版本一致)**:重新下载 `cfg6/ema.pt`、`cfg12/ema.pt`,sha256 与 manifest 的 `models.anime.source_sha256` 逐位相同(`3745a6b0…` / `20f3c953…`);release 上的 `legit-dit-anime-cfg6/12.tflite`、`legit-taef2-base-decoder/encoder.tflite` 回读后与 manifest 的 sha256 一致。
+* **fp16(WebGPU 默认精度)**:`docs/fp16_sim_anime.json`——用随机合法属性跑**完整采样轨迹**(cfg6 6 步 / cfg12 12 步),PyTorch float16 对 float32:最终 latent rel L2 0.10–0.15 %,全部有限,fp16 下最大激活约 74(上限 65504),没有 Vinca 那种溢出问题。
+* 沙箱只有 2 GB 内存:在同一个页面里先后编译 leg 与 anime 两个模型(Wasm)会被 OOM 杀掉,所以 Legs ↔ Anime 开关只能分别验证两个域(`?domain=anime` 与默认 leg 各自端到端通过);真机 / WebGPU 上权重在 GPU 里,切换时旧模型会被 `delete()`。
 * 重新转换并替换 release:
 
 ```bash
