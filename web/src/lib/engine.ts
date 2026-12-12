@@ -14,7 +14,7 @@ import { currentModel } from "./model";
 import { ditIo, loadWeights, type DitIo, type Manifest } from "./assets";
 import { partialBytes } from "./download";
 import { onehot, type Vocab } from "./attributes";
-import { DECODER_FILES, FEED_STEPS, HQ_STEPS, batchName, feedFile, feedVariantKey, hqFile, type FeedFlavor, type HqKind, type Variant } from "./config";
+import { batchName, decoderFile, feedFile, feedSteps, feedVariantKey, hqFile, hqSteps, type FeedFlavor, type HqKind, type Variant } from "./config";
 import type { FeedItem, FeedStore } from "./feed";
 import { imageDataToBlob, toUnit, unitToImageData } from "./image";
 import { isScrolling, onScrollIdle } from "./scrollActivity";
@@ -81,6 +81,9 @@ export class FeedEngine {
   private io: DitIo;
   /** the generation model (Aspen / Vinca) this engine was built for – it never changes; a model switch builds a new engine */
   readonly model: Variant;
+  /** sampling steps of the feed preview / of the refine run (Aspen / Vinca 4 / 8, Anime Aspen 6 / 12) */
+  private readonly FEED_STEPS: number;
+  private readonly HQ_STEPS: number;
   private backend: Backend = "wasm";
   /** static batch size of the compiled feed DiT (cards per GPU call) */
   private B = 1;
@@ -106,6 +109,7 @@ export class FeedEngine {
     opts: { batch?: number; model?: Variant } = {},
   ) {
     this.model = opts.model ?? currentModel();
+    this.FEED_STEPS = feedSteps(this.model); this.HQ_STEPS = hqSteps(this.model);
     this.io = ditIo(manifest, feedVariantKey(flavor, this.model));
     const wantB = Math.max(1, Math.floor(opts.batch ?? 1));
     this.B = wantB > 1 && manifest.files[batchName(feedFile(flavor, this.model), wantB)] ? wantB : 1;
@@ -222,7 +226,7 @@ export class FeedEngine {
     if (this.refineJob && this.refineJob.id === id && !this.refineJob.cancelled) { const j = this.refineJob; return () => this.cancelRefine(j); }
     if (this.refineJob) this.cancelRefine(this.refineJob);
     const job: RefineJob = {
-      ...this.sampler(it, HQ_STEPS), id, cancelled: false, stage: "sampling",
+      ...this.sampler(it, this.HQ_STEPS), id, cancelled: false, stage: "sampling",
     };
     this.refineJob = job;
     this.store.update(id, { rstage: "wait-model", rstep: 0, rmsg: undefined });
@@ -242,7 +246,7 @@ export class FeedEngine {
 
   // ------------------------------------------------------------------ models
   private fileOf(k: Key): string {
-    return k === "fast" ? batchName(feedFile(this.flavor, this.model), this.B) : k === "dec" ? DECODER_FILES.taef2 : hqFile(this.flavor, this.st.hqKind, this.model);
+    return k === "fast" ? batchName(feedFile(this.flavor, this.model), this.B) : k === "dec" ? decoderFile(this.model) : hqFile(this.flavor, this.st.hqKind, this.model);
   }
 
   /** hq with cfg4 is the very same compiled model as `fast` (cfg4 supports 4 and 8 steps). */
@@ -313,7 +317,7 @@ export class FeedEngine {
 
   /** The batched TAEF2 decoder (a few MB) – optional: without it, decoding is simply one card at a time. */
   private async compileDecBatch() {
-    const file = batchName(DECODER_FILES.taef2, this.B), meta = this.manifest.files[file];
+    const file = batchName(decoderFile(this.model), this.B), meta = this.manifest.files[file];
     if (this.loaded.decb || !meta) return;
     try {
       const bytes = await loadWeights(file, meta, () => {});
@@ -324,8 +328,8 @@ export class FeedEngine {
 
   private async _init() {
     this.st.phase = "loading"; this.st.err = undefined; this.emit(true);
-    if (!this.manifest.files[feedFile(this.flavor, this.model)]) throw new Error(`The release has no ${feedFile(this.flavor, this.model)} (4-step student) – feed mode needs it.`);
-    if (!this.manifest.files[DECODER_FILES.taef2]) throw new Error(`The release has no ${DECODER_FILES.taef2} (TAEF2) – feed mode needs it.`);
+    if (!this.manifest.files[feedFile(this.flavor, this.model)]) throw new Error(`The release has no ${feedFile(this.flavor, this.model)} (preview student) – feed mode needs it.`);
+    if (!this.manifest.files[decoderFile(this.model)]) throw new Error(`The release has no ${decoderFile(this.model)} (TAEF2) – feed mode needs it.`);
     await ensureRuntime();
     const g = await webgpuUsable();
     this.backend = this.choice === "wasm" ? "wasm" : this.choice === "webgpu" ? "webgpu" : g.ok ? "webgpu" : "wasm";
@@ -399,7 +403,7 @@ export class FeedEngine {
 
   private jobFor(it: FeedItem): FeedJob {
     let job = this.jobs.get(it.id);
-    if (!job) { job = { ...this.sampler(it, FEED_STEPS), item: it, fails: 0 }; this.jobs.set(it.id, job); }
+    if (!job) { job = { ...this.sampler(it, this.FEED_STEPS), item: it, fails: 0 }; this.jobs.set(it.id, job); }
     return job;
   }
 
@@ -414,7 +418,7 @@ export class FeedEngine {
       const it = this.store.items[id];
       if (!it || it.state === "ready" || it.state === "error") continue;
       const job = this.jobFor(it);
-      const dec = job.i >= FEED_STEPS;
+      const dec = job.i >= this.FEED_STEPS;
       first ??= dec ? "decode" : "sample";
       if (dec) { if (allowDecode && first === "decode") decode.push(job); }
       else if (first === "sample" && sample.length < n) sample.push(job);
@@ -505,14 +509,14 @@ export class FeedEngine {
   // ------------------------------------------------------------------ feed atoms
   private feedBegin(job: FeedJob, store: FeedStore) { if (job.i === 0) store.update(job.item.id, { state: "sampling", step: 0 }); }
   private feedAfterStep(job: FeedJob, store: FeedStore) {
-    store.update(job.item.id, { step: job.i, ...(job.i >= FEED_STEPS ? { state: "decoding" as const } : {}) });
+    store.update(job.item.id, { step: job.i, ...(job.i >= this.FEED_STEPS ? { state: "decoding" as const } : {}) });
   }
 
   private feedStepAtom(jobs: FeedJob[]): Atom {
     const store = this.store; // an atom that outlives a shuffle must not write into the new batch (ids are reused)
     const ids = jobs.map((j) => `#${j.item.id}`).join(" ");
     return {
-      name: `feed ${ids} step ${jobs.map((j) => j.i + 1).join(",")} of ${FEED_STEPS}${this.B > 1 ? ` (batch ${this.B})` : ""}`, kind: "feed", feedJobs: jobs,
+      name: `feed ${ids} step ${jobs.map((j) => j.i + 1).join(",")} of ${this.FEED_STEPS}${this.B > 1 ? ` (batch ${this.B})` : ""}`, kind: "feed", feedJobs: jobs,
       run: async () => {
         for (const j of jobs) this.feedBegin(j, store);
         await this.ditBatch(this.loaded.fast!, jobs, "feed");
@@ -558,14 +562,14 @@ export class FeedEngine {
       // the 8-step model is the feed model itself (cfg4 × 8): spare slots of a batched call go to the nearest feed cards
       const fill = hq.batch > 1 ? this.feedJobs(hq.batch - 1, false).jobs : [];
       return {
-        name: `refine #${id} step ${job.i + 1}/${HQ_STEPS}${fill.length ? ` + ${fill.length} feed` : ""}`, kind: "refine", job, feedJobs: fill,
+        name: `refine #${id} step ${job.i + 1}/${this.HQ_STEPS}${fill.length ? ` + ${fill.length} feed` : ""}`, kind: "refine", job, feedJobs: fill,
         run: async () => {
           for (const j of fill) this.feedBegin(j, store);
           await this.ditBatch(hq, [job, ...fill], "8-step");
           if (this.store === store) for (const j of fill) this.feedAfterStep(j, store);
           if (job.cancelled || this.store !== store) return;
           store.update(id, { rstage: "sampling", rstep: job.i, rmsg: undefined });
-          if (job.i >= HQ_STEPS) job.stage = "decoding";
+          if (job.i >= this.HQ_STEPS) job.stage = "decoding";
         },
       };
     }
@@ -599,8 +603,8 @@ export class FeedEngine {
       this.loaded = {}; this.dl = {}; this.bytes = {};
       for (const k of Object.keys(this.st.models) as Key[]) this.setModel(k, { state: "idle", loaded: 0 });
       const reset = (s: Sampler, steps: number, it: FeedItem) => { Object.assign(s, this.sampler(it, steps)); };
-      for (const j of this.jobs.values()) { reset(j, FEED_STEPS, j.item); this.store.update(j.item.id, { state: "queued", step: 0 }); }
-      if (this.refineJob) { const it = this.store.items[this.refineJob.id]; reset(this.refineJob, HQ_STEPS, it); this.refineJob.stage = "sampling"; this.store.update(it.id, { hq: undefined, hqBlob: undefined, rstage: "wait-model" }); }
+      for (const j of this.jobs.values()) { reset(j, this.FEED_STEPS, j.item); this.store.update(j.item.id, { state: "queued", step: 0 }); }
+      if (this.refineJob) { const it = this.store.items[this.refineJob.id]; reset(this.refineJob, this.HQ_STEPS, it); this.refineJob.stage = "sampling"; this.store.update(it.id, { hq: undefined, hqBlob: undefined, rstage: "wait-model" }); }
       this.emit(true);
       void this.download("hq").catch(() => {});
       return;
@@ -608,7 +612,7 @@ export class FeedEngine {
 
     for (const fj of atom.feedJobs ?? []) {
       if (++fj.fails >= 2) { this.jobs.delete(fj.item.id); this.store.update(fj.item.id, { state: "error", err: msg }); }
-      else Object.assign(fj, this.sampler(fj.item, FEED_STEPS)), this.store.update(fj.item.id, { state: "queued", step: 0 });
+      else Object.assign(fj, this.sampler(fj.item, this.FEED_STEPS)), this.store.update(fj.item.id, { state: "queued", step: 0 });
     }
     if (atom.kind === "feed") return;
     const j = atom.job;

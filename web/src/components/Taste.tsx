@@ -1,8 +1,11 @@
 import { useSyncExternalStore } from "react";
-import { taste } from "../lib/foryou";
+import { tasteOf } from "../lib/foryou";
+import { getDomain, subscribeModel } from "../lib/model";
 
 /** "Your taste" – what the on-device For-you model has learned (feed popover and Settings). Nothing here leaves the browser. */
 export function TastePanel({ compact = false, onClose }: { compact?: boolean; onClose?: () => void }) {
+  const domain = useSyncExternalStore(subscribeModel, getDomain);
+  const taste = tasteOf(domain);
   useSyncExternalStore(taste.subscribe, taste.snapshot);
   const st = taste.stats;
   const likes = taste.top("like", compact ? 4 : 6), dislikes = taste.top("dislike", compact ? 3 : 5);
@@ -10,7 +13,7 @@ export function TastePanel({ compact = false, onClose }: { compact?: boolean; on
   return (
     <div className="space-y-2.5 text-[12px] text-zinc-300">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-sm font-semibold text-white">Your taste <span className="ml-1 text-[11px] font-normal text-zinc-500">on this device only</span></div>
+        <div className="text-sm font-semibold text-white">Your {domain === "anime" ? "anime " : ""}taste <span className="ml-1 text-[11px] font-normal text-zinc-500">on this device only</span></div>
         {onClose && <button className="chip !py-0" onClick={onClose} aria-label="close">✕</button>}
       </div>
 
@@ -40,7 +43,7 @@ export function TastePanel({ compact = false, onClose }: { compact?: boolean; on
   );
 }
 
-function Section({ title, tone, items, empty }: { title: string; tone: string; items: ReturnType<typeof taste.top>; empty: string }) {
+function Section({ title, tone, items, empty }: { title: string; tone: string; items: ReturnType<ReturnType<typeof tasteOf>["top"]>; empty: string }) {
   return (
     <div>
       <div className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${tone}`}>{title}</div>

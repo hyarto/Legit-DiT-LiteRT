@@ -26,11 +26,15 @@ import { drawEntry, type PoseEntry, type WindowEntry } from "./posestream";
 
 export interface Feats { u: string[]; p: string[] }
 
+export type TasteDomain = "leg" | "anime";
 /** attributes whose pairs are modelled */
 const KEY_FIELDS = ["outfit", "style", "garment_color", "garment_material", "hosiery_type", "hosiery_color", "shoe_type", "shoe_color", "skin_tone", "leg_build", "pose"];
+const ANIME_KEY_FIELDS = ["anime_outfit", "anime_style", "anime_outfit_color", "anime_hair_color", "anime_hair_style", "anime_eye_color", "anime_expression", "anime_skin_tone", "anime_view", "anime_accessory"];
 const NONE_OK = new Set(["hosiery_type", "garment_material"]);
+/** the domain a label set belongs to (anime labels carry `anime_*` fields) */
+export const domainOfLabels = (L: Labels): TasteDomain => (L.global.domain || L.global.anime_outfit ? "anime" : "leg");
 /** too specific to ever repeat */
-const SKIP_UNARY = new Set(["garment_description"]);
+const SKIP_UNARY = new Set(["garment_description", "domain"]);
 
 const val = (L: Labels, f: string) => L.global[f] ?? L.local[f];
 
@@ -40,7 +44,7 @@ export function featuresOf(L: Labels, pose?: string): Feats {
     for (const [f, v] of Object.entries(L[g])) if (v && !SKIP_UNARY.has(f)) u.push(`${f}=${v}`);
   if (pose) u.push(`pose=${pose}`);
   const kv: [string, string][] = [];
-  for (const f of KEY_FIELDS) {
+  for (const f of domainOfLabels(L) === "anime" ? ANIME_KEY_FIELDS : KEY_FIELDS) {
     const v = f === "pose" ? pose : (val(L, f) ?? (NONE_OK.has(f) ? "none" : undefined));
     if (v) kv.push([f, v]);
   }
@@ -66,6 +70,7 @@ export const describeFeature = (f: string) => f.split("&").map(part).join(" + ")
 interface Rated { key: string; L: Labels; pose?: string; y: 1 | 0; w: number; t: number }
 
 const STORE = "legit.foryou.v1";
+const STORE_ANIME = "legit.foryou.anime.v1";
 const MAX_RATINGS = 400;
 const LR = 0.9, EPOCHS = 14, L2_U = 0.004, L2_P = 0.03, L2_B = 0, IMPLICIT_W = 0.3;
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
@@ -84,7 +89,7 @@ export class TasteModel {
   /** user switch: personalise the For-you feed (the ratings are kept either way) */
   enabled = true;
 
-  constructor() { this.load(); this.fit(); }
+  constructor(private readonly storeKey: string = STORE) { this.load(); this.fit(); }
 
   subscribe = (cb: () => void) => { this.subs.add(cb); return () => { this.subs.delete(cb); }; };
   snapshot = () => this.version;
@@ -93,14 +98,14 @@ export class TasteModel {
   // ---- persistence
   private load() {
     try {
-      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(STORE) : null;
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(this.storeKey) : null;
       if (!raw) return;
       const j = JSON.parse(raw) as { ratings?: Rated[]; enabled?: boolean };
       if (Array.isArray(j.ratings)) this.ratings = j.ratings.filter((r) => r && r.L && r.L.global && r.L.local && (r.y === 0 || r.y === 1)).slice(-MAX_RATINGS);
       if (typeof j.enabled === "boolean") this.enabled = j.enabled;
     } catch { /* corrupt → start empty */ }
   }
-  private save() { try { localStorage.setItem(STORE, JSON.stringify({ v: 1, ratings: this.ratings, enabled: this.enabled })); } catch { /* private mode / quota */ } }
+  private save() { try { localStorage.setItem(this.storeKey, JSON.stringify({ v: 1, ratings: this.ratings, enabled: this.enabled })); } catch { /* private mode / quota */ } }
 
   // ---- fitting
   private fit() {
@@ -206,11 +211,21 @@ export class TasteModel {
 }
 
 export const taste = new TasteModel();
+/** the anime feed learns its own taste (other attributes, other parents) */
+export const tasteAnime = new TasteModel(STORE_ANIME);
+export const tasteOf = (d: TasteDomain): TasteModel => (d === "anime" ? tasteAnime : taste);
 
 // ------------------------------------------------------------------ candidates
 type Rnd = () => number;
 type Block = "garment" | "hosiery" | "shoes" | "body";
 function blockOf(g: "global" | "local", f: string): Block {
+  if (f.startsWith("anime_")) {
+    // anime: garment = outfit + style + neckwear, hosiery = hair, shoes = face, body = body / view / gesture
+    if (g === "global" || /^anime_(outfit_color|neckwear)$/.test(f)) return "garment";
+    if (/^anime_hair_|^anime_accessory$/.test(f)) return "hosiery";
+    if (/^anime_(eye_|expression|eyewear|face_detail|trait)/.test(f)) return "shoes";
+    return "body";
+  }
   if (g === "global" || f.startsWith("garment_")) return "garment";
   if (f.startsWith("hosiery_")) return "hosiery";
   if (f.startsWith("shoe_")) return "shoes";
@@ -224,6 +239,7 @@ function takeBlock(into: Labels, from: Labels, b: Block) {
 
 /** colours / tones that can be mutated on their own (the rest of a block belongs together) */
 const MUTABLE = ["skin_tone", "hosiery_color", "shoe_color", "hosiery_opacity", "leg_build", "shoe_material"];
+const ANIME_MUTABLE = ["anime_hair_color", "anime_eye_color", "anime_outfit_color", "anime_skin_tone", "anime_expression", "anime_view"];
 
 /** A child of liked cards: each block comes from a (recency-weighted) liked card or from a fresh random card; sometimes one field is re-rolled. */
 function child(vocab: Vocab, parents: Rated[], fresh: Labels, rnd: Rnd): { labels: Labels; pose?: string } {
@@ -238,7 +254,8 @@ function child(vocab: Vocab, parents: Rated[], fresh: Labels, rnd: Rnd): { label
     else takeBlock(L, fresh, b);
   }
   if (rnd() < 0.3) {
-    const f = MUTABLE[Math.floor(rnd() * MUTABLE.length)], vals = vocab.local[f];
+    const mut = vocab.global.anime_outfit ? ANIME_MUTABLE : MUTABLE;
+    const f = mut[Math.floor(rnd() * mut.length)], vals = vocab.local[f];
     if (vals?.length && L.local[f] !== undefined) L.local[f] = vals[Math.floor(rnd() * vals.length)];
   }
   pose = anchor.pose;
@@ -268,7 +285,7 @@ const withPose = (L: Labels, vocab: Vocab, entry: PoseEntry | undefined): Labels
 
 /** Pick the attributes (and pose) of the next "For you" card. */
 export function chooseCandidate(a: ChooseArgs): Candidate {
-  const m = a.model ?? taste;
+  const m = a.model ?? tasteOf(a.vocab.global.anime_outfit ? "anime" : "leg");
   const mk = (labels: Labels, entry?: PoseEntry): Candidate => {
     const L = withPose(labels, a.vocab, entry);
     return { labels, entry, feats: featuresOf(L, entry?.pose) };
