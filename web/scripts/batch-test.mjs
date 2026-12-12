@@ -78,7 +78,7 @@ if (mode === "parity") {
     const msg = await page.evaluate(() => [...document.querySelectorAll("section")].find((s) => /Feed inference/.test(s.textContent))?.innerText ?? "");
     const status = (msg.match(/(downloading|compiling|timing|reading|verifying)[^\n]*/) || [""])[0];
     if (status !== last) { console.log(el(), status); last = status; }
-    if (/Best:/.test(msg)) { console.log("\n" + msg.slice(msg.indexOf("Batch size")).replace(/\n+/g, "\n")); break; }
+    if (/Best:/.test(msg)) { console.log("\n" + msg.slice(Math.max(0, msg.search(/batch size/i))).replace(/\n+/g, "\n")); break; }
     if (Date.now() - t0 > timeout) throw new Error("timeout");
     await page.waitForTimeout(3000);
   }

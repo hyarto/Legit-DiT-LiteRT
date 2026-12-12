@@ -71,10 +71,12 @@ anime 域的学生模型:网络家族与 Aspen 相同(ConvNeXt 在 18×12,DiT �
 | `legit-dit-anime-cfg6.tflite` | **cfg6**(6 步,step 12000):feed 预览 | 355 MB |
 | `legit-dit-anime-cfg12.tflite` | **cfg12**(12 步,step 16000):打开卡片后的精修 | 355 MB |
 | `attributes-anime.json` | anime 词表 | 17 KB |
+| `legit-dit-anime-cfg6-b2.tflite` / `-b4.tflite` | cfg6 的静态 batch 2 / 4(同一份权重,每次调用 N 张**独立**卡片,各自的 t / dt / 属性),anime feed 的 **batch 模式** | 355 MB |
+| `legit-taef2-base-decoder-b2.tflite` / `-b4.tflite` | 原版 TAEF2 解码器的 batch 2 / 4(N 个 latent → N 张图) | 5.7 MB |
 | `legit-taef2-base-decoder.tflite` / `-encoder.tflite` | **原版 TAEF2**(madebyollin/taef2,未蒸馏)——anime 必须用它解码,leg 的 `legit-taef2-decoder` 是在腿部数据上蒸馏过的 | 5.7 MB |
 | `verify_report_anime-cfg6_anime-cfg12.json`, `verify_report_taef2_base.json` | tflite vs PyTorch:max abs ≤ 1.4e-5 | |
 
-* **网页**:feed 顶栏新增 **🦵 Legs / 🎀 Anime** 开关(`?domain=anime` 也可;选择存在 localStorage)。Anime 域有自己的:无尽流卡片生成(`web/src/lib/animefeed.ts`,随机角色 + 主题 chips School / Maid & lolita / Fantasy / Kimono / Cozy / Retro 90s)、For-you 口味模型(独立存储,`foryou.ts`)、6 步预览 + 12 步精修(`cfg12`,低内存模式下 `cfg6×12`)、原版 TAEF2 解码。词表只在切到 anime 时才下载;权重按 manifest 的 sha256 缓存。Studio 暂时只支持 leg 模型(anime 的 Studio 以后再做),batch 版(`-b2/-b4`)也没有转 anime,所以 anime feed 的 batch 固定为 1。
+* **网页**:feed 顶栏新增 **🦵 Legs / 🎀 Anime** 开关(`?domain=anime` 也可;选择存在 localStorage)。Anime 域有自己的:无尽流卡片生成(`web/src/lib/animefeed.ts`,随机角色 + 主题 chips School / Maid & lolita / Fantasy / Kimono / Cozy / Retro 90s)、For-you 口味模型(独立存储,`foryou.ts`)、6 步预览 + 12 步精修(`cfg12`,低内存模式下 `cfg6×12`)、原版 TAEF2 解码。词表只在切到 anime 时才下载;权重按 manifest 的 sha256 缓存。Studio 暂时只支持 leg 模型(anime 的 Studio 以后再做)。anime feed 的 batch 模式见下一节。
 * **实测(沙箱 CPU / Wasm,无 GPU)**:`web/scripts/feed-test.mjs --q domain=anime` 端到端:cfg6 编译 1 s,一张 6 步预览约 5 s,点开后 12 步精修 + 解码成功并得到 PNG;leg feed 回归测试(Aspen cfg4 → cfg4×8)同样通过。WebGPU 的速度 / 画质没有实测。
 * **核对(与 bucket 当前版本一致)**:重新下载 `cfg6/ema.pt`、`cfg12/ema.pt`,sha256 与 manifest 的 `models.anime.source_sha256` 逐位相同(`3745a6b0…` / `20f3c953…`);release 上的 `legit-dit-anime-cfg6/12.tflite`、`legit-taef2-base-decoder/encoder.tflite` 回读后与 manifest 的 sha256 一致。
 * **fp16(WebGPU 默认精度)**:`docs/fp16_sim_anime.json`——用随机合法属性跑**完整采样轨迹**(cfg6 6 步 / cfg12 12 步),PyTorch float16 对 float32:最终 latent rel L2 0.10–0.15 %,全部有限,fp16 下最大激活约 74(上限 65504),没有 Vinca 那种溢出问题。
@@ -87,6 +89,47 @@ python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants a
 python scripts/convert.py --source Legit-DiT --out dist --parts taef2 --taef2-variant base --no-download --merge-manifest   # 原版 TAEF2
 python scripts/verify.py --source Legit-DiT --out dist --variants anime-cfg6 anime-cfg12 --dit-only
 GH_TOKEN=... python scripts/release_replace.py dist/legit-dit-anime-*.tflite dist/attributes-anime.json dist/manifest.json   # 权重在前,manifest 最后
+```
+
+## Anime feed 的 batch 模式(cfg6 的 b2 / b4)
+
+anime 的无尽 feed 现在和 Aspen / Vinca 一样可以**批量推理**:Settings → Endless feed → Feed inference → Batch size 里选 2 / 4(或 Auto + “Benchmark batch sizes”,`?batch=2|4|auto` 也可),一次 GPU 调用同时推进 N 张卡(各自处在自己的步数上,空位用最近的卡补满),解码也用批量的原版 TAEF2。网页引擎本身是按文件名通用的(`batchName(file, N)`),所以这次的工作是**导出 + 验证 + 上传权重**,网页只改了 Settings 的模型列表 / 下载量估算(anime 用自己的解码器文件)和白名单。
+
+| 文件(pre-release `v0.1.0-pre`) | 说明 |
+|---|---|
+| `legit-dit-anime-cfg6-b2.tflite` / `-b4.tflite` | 355 MB;与 `legit-dit-anime-cfg6.tflite` 同权重(checkpoint sha256 与 manifest 的 `models.anime.source_sha256` 逐位相同) |
+| `legit-taef2-base-decoder-b2.tflite` / `-b4.tflite` | 5.7 MB;原版 TAEF2 解码器的批量版 |
+| `verify_report_batch_anime.json`, `verify_report_batch_taef2_base.json` | 验证报告(`docs/` 里也有) |
+
+cfg12(精修)没有转 batch:精修是点开一张卡之后的单卡任务;低内存模式下 `cfg6×12` 复用的就是 feed 模型(包括它的 batch 版,多出来的槽位给最近的卡)。
+
+**验证**(真实权重):
+
+| 对比 | 结果 |
+|---|---|
+| b2 / b4 vs b1,CPU tflite,每个槽位(`docs/verify_report_batch_anime.json`) | max abs **0.0**;槽位互换后输出不变(swap independence 0.0) |
+| 批量解码器 b2 / b4 vs b1(`docs/verify_report_batch_taef2_base.json`) | max abs **0.0**;swap independence 0.0 |
+| 静态审计(b1 / b2 / b4 / 解码器 b2 / b4) | 无需检查的算子、无 rank>4、无 int64 / float64、无动态 shape;DiT 1146(b1)/ 1154(b2、b4)个算子(多出来的只是 RESHAPE / TRANSPOSE) |
+| CPU 吞吐(沙箱,2 线程) | DiT b2 1.07×、b4 1.09×;解码器 1.0×(CPU 上批量几乎没有收益,收益要看 GPU) |
+| 每样本激活峰值(manifest 的 `act_peak_bytes`) | DiT 11.4 MB(b4:45.5 MB),解码器 65.8 MB。anime 的文件之前没有这个字段,网页的内存估算只能用 40 / 80 MB 的猜测值,现在用实测值 |
+| **浏览器**(Chromium + LiteRT.js Wasm,`?model=anime&feedseed=…`,`web/scripts/batch-test.mjs --mode parity --model anime`) | 同一条固定种子的 feed,batch 1 vs batch 4(4 张)/ batch 2(3 张):**每张卡逐像素相同**(max \|Δ\| = 0),批量解码器被用上 |
+| 浏览器内的批量基准(Settings → Benchmark batch sizes,Wasm) | b1 5.9 s / 卡,b2 5.4 s(1.09×),b4 4.9 s(**1.20×**),与 b1 的最大差 0.0;下载量估算 ≈720 MB |
+
+> 诚实声明:沙箱没有 GPU,WebGPU 上的真实速度 / 画质没有实测(CPU / Wasm 上批量只有 1.1–1.2×)。b2 / b4 的图结构与 b1 相同,只是多一个前导 batch 维(算子集合、数据类型与 Aspen / Vinca 已验证过的 batch 版一样),所以 delegate 的支持情况预期相同,但没有在真实 GPU 上编译确认。Auto 在没跑过基准之前保持 batch 1。
+
+**这次顺手修的转换脚本问题**:`scripts/convert.py --taef2-variant base` 每次都整体覆盖 manifest 的 `taef2.base`,只转解码器(例如批量版)时会把 encoder 的权重记录丢掉;现在改成合并。
+
+```bash
+python -m legit_litert.anime --dest Legit-DiT                  # 只需要 cfg6 时:fetch_anime(Path("Legit-DiT"), ("cfg6",))
+# 先把 release 的 manifest.json 放进 dist/(--merge-manifest 会在它上面更新)
+python scripts/convert.py --source Legit-DiT --out dist --parts dit --variants anime-cfg6 --batch 2 4 --no-download --merge-manifest
+python scripts/convert.py --source Legit-DiT --out dist --parts taef2-decoder --taef2-variant base --batch 2 4 --no-download --merge-manifest
+python scripts/verify_batch.py --single dist/legit-dit-anime-cfg6.tflite --batched dist/legit-dit-anime-cfg6-b2.tflite dist/legit-dit-anime-cfg6-b4.tflite --out dist/verify_report_batch_anime.json
+python scripts/verify_batch.py --single dist/legit-taef2-base-decoder.tflite --batched dist/legit-taef2-base-decoder-b2.tflite dist/legit-taef2-base-decoder-b4.tflite --out dist/verify_report_batch_taef2_base.json
+python scripts/add_memory_to_manifest.py --manifest dist/manifest.json dist/legit-dit-anime-cfg6*.tflite dist/legit-dit-anime-cfg12.tflite dist/legit-taef2-base-decoder*.tflite
+GH_TOKEN=... python scripts/release_replace.py dist/legit-taef2-base-decoder-b2.tflite dist/legit-taef2-base-decoder-b4.tflite dist/legit-dit-anime-cfg6-b2.tflite dist/legit-dit-anime-cfg6-b4.tflite dist/verify_report_batch_*.json dist/manifest.json   # 权重在前,manifest 最后
+# 浏览器里 batch1 vs batch4 出图对照
+cd web && ASSET_DIR=<release files> node scripts/serve-local.mjs & PW_DIR=<playwright dir> node scripts/batch-test.mjs --mode parity --backend wasm --batch 4 --model anime
 ```
 
 ## Vinca(新蒸馏架构,HF `vinca/`)

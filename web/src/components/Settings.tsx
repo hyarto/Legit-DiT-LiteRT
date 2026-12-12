@@ -11,7 +11,7 @@ import {
   autoBudgetMB, availableBatches, benchKey, budgetMB, chooseBatch, footprintMB, getBenchState, getFeedPerf, setBenchState, setFeedPerf,
   subscribeBench, subscribeFeedPerf, type PrecisionPref,
 } from "../lib/feedPerf";
-import { batchName, feedFile, hqFile, prefetchScreens } from "../lib/config";
+import { batchName, feedFile, hqFile, prefetchScreens, feedSteps } from "../lib/config";
 import { currentModel, subscribeModel } from "../lib/model";
 import { BUILD, applyUpdate, buildLabel, checkForUpdate, getPwa, promptInstall, refreshStorage, repairApp, requestPersist, subscribePwa } from "../lib/pwa";
 import {
@@ -184,7 +184,7 @@ export function FeedInferenceSection({ manifest, maskReady, studioPrecision, cho
       {err && <p className="mt-1.5 text-[11px] text-red-300">{err}</p>}
       {summary && (
         <div className="mt-2 rounded-xl border border-white/5 bg-black/30 p-2 text-[11px]">
-          <div className="mb-1 text-zinc-400">{summary.backend} · {summary.precision} · {new Date(summary.at).toLocaleString()} · per finished card (4 DiT steps + decode)</div>
+          <div className="mb-1 text-zinc-400">{summary.backend} · {summary.precision} · {new Date(summary.at).toLocaleString()} · per finished card ({feedSteps(model)} DiT steps + decode)</div>
           <table className="w-full text-left">
             <thead className="text-zinc-500"><tr><th>batch</th><th>DiT call</th><th>per card</th><th>speed-up</th><th>max Δ</th></tr></thead>
             <tbody>
