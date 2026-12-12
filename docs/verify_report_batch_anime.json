@@ -1,0 +1,67 @@
+{
+ "single": {
+  "file": "legit-dit-anime-cfg6.tflite",
+  "cpu": {
+   "batch": 1,
+   "ms_per_call": 143.90524999998888,
+   "ms_per_sample": 143.90524999998888
+  },
+  "memory": {
+   "peak": 11385852,
+   "biggest_tensor": 2875392,
+   "ops": 1149
+  }
+ },
+ "batched": [
+  {
+   "file": "legit-dit-anime-cfg6-b2.tflite",
+   "parity": {
+    "batch": 2,
+    "max_abs_per_slot": [
+     0.0,
+     0.0
+    ],
+    "max_abs": 0.0,
+    "ref_absmean": 0.7307523787021637,
+    "swap_independence_max_abs": 0.0
+   },
+   "cpu": {
+    "batch": 2,
+    "ms_per_call": 267.74087299997973,
+    "ms_per_sample": 133.87043649998986,
+    "speedup_vs_b1": 1.0749591452926934
+   },
+   "memory": {
+    "peak": 22771704,
+    "biggest_tensor": 5750784,
+    "ops": 1157
+   }
+  },
+  {
+   "file": "legit-dit-anime-cfg6-b4.tflite",
+   "parity": {
+    "batch": 4,
+    "max_abs_per_slot": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max_abs": 0.0,
+    "ref_absmean": 0.8809512481093407,
+    "swap_independence_max_abs": 0.0
+   },
+   "cpu": {
+    "batch": 4,
+    "ms_per_call": 527.6315380000369,
+    "ms_per_sample": 131.90788450000923,
+    "speedup_vs_b1": 1.0909526033675327
+   },
+   "memory": {
+    "peak": 45543408,
+    "biggest_tensor": 11501568,
+    "ops": 1157
+   }
+  }
+ ]
+}

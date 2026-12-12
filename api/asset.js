@@ -56,6 +56,13 @@ const ALLOWED = new Set([
   "verify_report_anime-cfg6_anime-cfg12.json",
   "fp16_sim_anime.json", // fp16 proxy check of the anime DiTs: full 6 / 12-step trajectories, float16 vs float32 on CPU
   "verify_report_taef2_base.json",
+  // static-batch builds of the anime feed model (cfg6) and of the ORIGINAL TAEF2 decoder it is decoded with (same weights as the b1 files)
+  "legit-dit-anime-cfg6-b2.tflite",
+  "legit-dit-anime-cfg6-b4.tflite",
+  "legit-taef2-base-decoder-b2.tflite",
+  "legit-taef2-base-decoder-b4.tflite",
+  "verify_report_batch_anime.json",
+  "verify_report_batch_taef2_base.json",
   "legit-taef2-decoder-b2.tflite",
   "legit-taef2-decoder-b4.tflite",
   "verify_report_batch_dit.json",
